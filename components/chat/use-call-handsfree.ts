@@ -34,6 +34,8 @@ export type UseCallHandsfreeOptions = {
     onTranscript: (text: string) => void;
     /** 没识别到内容 / 失败 / 误触丢弃，UI 回到待命 */
     onIdle?: () => void;
+    /** 出错（识别失败/麦克风权限被拒等），message 为可直接展示的中文提示 */
+    onError?: (message: string) => void;
     /** AI 播报期间用户开口达到打断阈值 */
     onBargeIn?: () => void;
     /** AI 正在播报（供打断检测判断当前状态） */
@@ -48,6 +50,8 @@ export type CallHandsfreeHandle = {
     start: () => void;
     /** 手动停止（挂断/静音时调）；stop 后可重新 start */
     stop: () => void;
+    /** 麦克风实时电平（0~1 平滑值），供波形/音量动画 */
+    micLevelRef: React.MutableRefObject<number>;
 };
 
 type VadState = { cal: boolean; calN: number; noise: number; voiced: boolean; voMs: number; siMs: number };
@@ -125,6 +129,8 @@ export function useCallHandsfree(options: UseCallHandsfreeOptions): CallHandsfre
     const vadRef = useRef<VadState>({ cal: false, calN: 0, noise: 0.006, voiced: false, voMs: 0, siMs: 0 });
     const bargeMsRef = useRef(0);
     const busyRef = useRef(false);   // 识别期间暂停 VAD 采集，防把下一轮录混
+    // 平滑后的麦克风电平（0~1），供 UI 波形动画读取
+    const micLevelRef = useRef(0);
 
     const stop = () => {
         activeRef.current = false;
@@ -139,6 +145,7 @@ export function useCallHandsfree(options: UseCallHandsfreeOptions): CallHandsfre
         ringRef.current = []; ringSamplesRef.current = 0; utterStartRef.current = -1;
         vadRef.current = { cal: false, calN: 0, noise: 0.006, voiced: false, voMs: 0, siMs: 0 };
         bargeMsRef.current = 0;
+        micLevelRef.current = 0;
     };
 
     useEffect(() => () => stop(), []);
@@ -182,6 +189,8 @@ export function useCallHandsfree(options: UseCallHandsfreeOptions): CallHandsfre
                 let s = 0;
                 for (let i = 0; i < f.length; i++) { const v = f[i]; s += v * v; }
                 const rms = Math.sqrt(s / f.length);
+                // 平滑电平：映射到 0~1（放大 8 倍再截断），供波形动画
+                micLevelRef.current = micLevelRef.current * 0.7 + Math.min(1, rms * 8) * 0.3;
                 const frameMs = f.length / ctx.sampleRate * 1000;
                 const seg = ibResample(f, ctx.sampleRate, SR);
 
@@ -228,9 +237,15 @@ export function useCallHandsfree(options: UseCallHandsfreeOptions): CallHandsfre
                     utterStartRef.current = -1;
                 }
             };
-        } catch {
-            // 麦克风不可用等：回到待命，由调用方决定提示
+        } catch (e) {
+            // 麦克风不可用等：回到待命，并把具体原因告诉调用方
             stop();
+            const msg = e instanceof DOMException
+                ? (e.name === "NotAllowedError" ? "麦克风权限被拒绝，请在浏览器/App 设置里允许本页使用麦克风后重试"
+                    : e.name === "NotFoundError" ? "未检测到可用麦克风设备"
+                        : `麦克风打开失败：${e.message}`)
+                : "麦克风打开失败，请检查设备后重试";
+            optionsRef.current.onError?.(msg);
             optionsRef.current.onIdle?.();
         }
     };
@@ -261,8 +276,11 @@ export function useCallHandsfree(options: UseCallHandsfreeOptions): CallHandsfre
             if (!activeRef.current) return;
             if (!text.trim()) { o.onIdle?.(); return; }
             o.onTranscript(text.trim());
-        } catch {
-            if (activeRef.current) o.onIdle?.();
+        } catch (e) {
+            if (activeRef.current) {
+                o.onError?.(e instanceof Error ? e.message : "语音识别失败，请稍后重试");
+                o.onIdle?.();
+            }
         } finally {
             busyRef.current = false;
         }
@@ -273,5 +291,6 @@ export function useCallHandsfree(options: UseCallHandsfreeOptions): CallHandsfre
         activeRef,
         start,
         stop,
+        micLevelRef,
     };
 }

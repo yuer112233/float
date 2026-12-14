@@ -13,6 +13,10 @@ export type CloudSttConfig = {
     baseUrl: string;
     apiKey: string;
     model: string;
+    /** 识别语言（ISO 639-1，如 zh），默认 zh */
+    language?: string;
+    /** 上下文提示词，帮助模型理解专有名词 */
+    prompt?: string;
 };
 
 const DEFAULT_STT_MODEL = "whisper-1";
@@ -32,10 +36,35 @@ function toCloudSttConfig(config: VoiceApiConfig | undefined | null): CloudSttCo
 }
 
 /**
- * 解析可用的云端识别配置：优先角色绑定的语音配置（须为 OpenAI 兼容且启用 STT），
- * 否则取第一个满足条件的语音配置。没有则返回 null（通话回落到旧输入方式）。
+ * 通话页设置面板的独立 STT 覆盖配置（localStorage）。
+ * 有这个时优先级最高，不再回落全局语音配置。
+ */
+const CALL_STT_OVERRIDE_KEY = "call-stt-override-v1";
+
+function loadCallSttOverride(): CloudSttConfig | null {
+    try {
+        const raw = typeof window !== "undefined" ? window.localStorage.getItem(CALL_STT_OVERRIDE_KEY) : null;
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<CloudSttConfig>;
+        if (!parsed.apiKey?.trim() || !parsed.baseUrl?.trim()) return null;
+        return {
+            baseUrl: parsed.baseUrl.trim().replace(/\/+$/, ""),
+            apiKey: parsed.apiKey.trim(),
+            model: parsed.model?.trim() || DEFAULT_STT_MODEL,
+            language: parsed.language?.trim() || "zh",
+            prompt: parsed.prompt?.trim() || undefined,
+        };
+    } catch { return null; }
+}
+
+/**
+ * 解析可用的云端识别配置：优先通话页面板的覆盖配置，其次角色绑定的语音配置
+ * （须为 OpenAI 兼容且启用 STT），否则取第一个满足条件的语音配置。
+ * 没有则返回 null（通话回落到旧输入方式）。
  */
 export function resolveCloudSttConfig(characterId?: string): CloudSttConfig | null {
+    const override = loadCallSttOverride();
+    if (override) return override;
     const configs = loadVoiceConfigs();
     if (characterId) {
         const bindings = loadBindingConfig();
@@ -142,6 +171,9 @@ export async function transcribeAudioBlob(blob: Blob, config: CloudSttConfig): P
     const form = new FormData();
     form.set("model", config.model);
     form.set("file", blob, `speech.${ext}`);
+    // OpenAI 兼容接口的标准可选字段：识别语言与上下文提示词
+    form.set("language", config.language || "zh");
+    if (config.prompt?.trim()) form.set("prompt", config.prompt.trim());
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
@@ -154,7 +186,13 @@ export async function transcribeAudioBlob(blob: Blob, config: CloudSttConfig): P
         });
         if (!res.ok) {
             const text = await res.text().catch(() => "");
-            throw new Error(`语音识别 API 错误 ${res.status}: ${text.slice(0, 200)}`);
+            let hint = "";
+            if (res.status === 401) hint = "（API Key 无效或未授权，请检查语音设置里的 Key）";
+            else if (res.status === 403) hint = "（无权访问该接口/模型，请确认 Key 权限与模型名）";
+            else if (res.status === 404) hint = "（接口地址不存在，请确认 Base URL 是否以 /v1 结尾）";
+            else if (res.status === 429) hint = "（请求频率或额度超限）";
+            else if (res.status >= 500) hint = "（服务端错误，稍后重试）";
+            throw new Error(`语音识别失败 ${res.status}: ${text.slice(0, 200)} ${hint}`);
         }
         const contentType = (res.headers.get("content-type") || "").toLowerCase();
         if (contentType.includes("json")) {
@@ -166,6 +204,10 @@ export async function transcribeAudioBlob(blob: Blob, config: CloudSttConfig): P
     } catch (e) {
         if (e instanceof DOMException && e.name === "AbortError") {
             throw new Error(`语音识别超时（超过 ${Math.round(TRANSCRIBE_TIMEOUT_MS / 1000)} 秒无响应）`);
+        }
+        if (e instanceof TypeError) {
+            // fetch 网络层失败：断网、DNS、或浏览器跨域（CORS）被拒都走这里
+            throw new Error("无法连接语音识别服务：请检查网络、接口地址是否正确，以及该域名是否允许浏览器跨域访问（CORS）");
         }
         throw e;
     } finally {

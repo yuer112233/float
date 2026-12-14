@@ -13,7 +13,7 @@ import { persistCallAudio, releaseCallAudioRef } from "@/lib/call-audio-storage"
 import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
 import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
-import { isCallRecordingSupported, resolveCloudSttConfig } from "@/lib/stt-cloud";
+import { isCallRecordingSupported, resolveCloudSttConfig, type CloudSttConfig } from "@/lib/stt-cloud";
 import { useCallHandsfree } from "./use-call-handsfree";
 import { suspendKeepAliveForCall, resumeKeepAliveAfterCall } from "@/lib/use-weixin-bridge";
 import { BilingualTextBlock } from "./message-bubble";
@@ -143,6 +143,10 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         };
     }, [character.id, session.id]);
     const [showSttWarning, setShowSttWarning] = useState(false);
+    // 通话页右上角 ⚙ 打开的语音接口设置面板
+    const [showCallApiPanel, setShowCallApiPanel] = useState(false);
+    // 通话内的临时错误提示（识别失败/麦克风权限被拒等）
+    const [callNotice, setCallNotice] = useState<string | null>(null);
     // 正在重听的字幕 id（按钮据此高亮）
     const [replayingId, setReplayingId] = useState<string | null>(null);
 
@@ -391,9 +395,9 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     const stateLabel = (): string => {
         switch (callState) {
             case "CONNECTING": return initiator === "character" ? "来电..." : "正在呼叫...";
-            case "IDLE": return isMuted ? "已静音" : "通话中";
-            case "USER_SPEAKING": return "正在聆听...";
-            case "PROCESSING": return "对方正在思考...";
+            case "IDLE": return isMuted ? "已静音" : handsfree ? "Listening..." : "通话中";
+            case "USER_SPEAKING": return handsfree ? "在听你说..." : "正在聆听...";
+            case "PROCESSING": return handsfree ? "正在听取识别..." : "对方正在思考...";
             case "AI_SPEAKING": return "对方正在说话...";
             case "ENDED": return "通话已结束";
         }
@@ -824,6 +828,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 setCallState("IDLE");
             }
         },
+        onError: (message) => { setCallNotice(message); },
         onBargeIn: () => {
             // 打断：掐掉正在播的语音，回到待命（生成中的这轮不强 abort，
             // 落库的回复照常完成，下一轮用户的话会接在后面）。
@@ -1286,7 +1291,23 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             {/* Content wrapper — force white text so themes don't override call UI */}
             <div className="voicecall-controls gcall-body">
                 {/* Top: Duration + Status */}
-                <div className="gcall-topbar">
+                <div className="gcall-topbar" style={{ position: "relative" }}>
+                    {/* 右上角：语音接口设置入口（免提模式可用） */}
+                    {handsfree && callState !== "ENDED" && callState !== "CONNECTING" && !minimized && (
+                        <button
+                            type="button"
+                            aria-label="语音接口设置"
+                            onClick={() => setShowCallApiPanel(true)}
+                            style={{
+                                position: "absolute", right: 0, top: -4,
+                                width: 34, height: 34, borderRadius: 999,
+                                background: "rgba(255,255,255,0.14)", border: "none",
+                                color: "#fff", fontSize: 16, display: "flex",
+                                alignItems: "center", justifyContent: "center",
+                                cursor: "pointer",
+                            }}
+                        >⚙</button>
+                    )}
                     <div className="gcall-topbar-title">
                         {character.name}
                     </div>
@@ -1458,6 +1479,36 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                             : "免提通话：像打电话一样开口就行，说完停一下会自动发出"}
                     </div>
                 )}
+                {/* 降级提示（ib 式）：没配云端识别时明确说清原因和出路 */}
+                {androidTextInputOnly && callState !== "CONNECTING" && callState !== "ENDED" && (
+                    <div className="text-center ts-12 opacity-80 px-5">
+                        这次通话没配语音识别，听不见你说话——请点「Aa」打字；TA 照常出声回你。
+                        想用嘴说：点右上角 ⚙ 直接配置，或设置 → 语音 → 加一个 OpenAI 兼容配置
+                        （填接口地址 + Key，识别模型如 whisper-1 / FunAudioLLM/SenseVoiceSmall）。
+                    </div>
+                )}
+
+                {/* 麦克风音量波形（ib 式）：录音状态下实时反馈 */}
+                {handsfree && inputMode === "voice" && !isMuted
+                    && (callState === "IDLE" || callState === "USER_SPEAKING") && (
+                    <MicWave levelRef={handsfreeInput.micLevelRef} />
+                )}
+
+                {/* 通话内错误提示条（识别失败/权限被拒等） */}
+                {callNotice && callState !== "ENDED" && (
+                    <div style={{
+                        margin: "0 20px", padding: "8px 12px", borderRadius: 10,
+                        background: "rgba(220,38,38,0.55)", color: "#fff", fontSize: 12,
+                        display: "flex", alignItems: "center", gap: 8, justifyContent: "center",
+                    }}>
+                        <span style={{ flex: 1, textAlign: "center" }}>{callNotice}</span>
+                        <button
+                            type="button" onClick={() => setCallNotice(null)}
+                            style={{ background: "none", border: "none", color: "#fff", fontSize: 14, cursor: "pointer" }}
+                            aria-label="关闭提示"
+                        >✕</button>
+                    </div>
+                )}
 
                 {/* Bottom controls */}
                 <div
@@ -1512,6 +1563,25 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                                         <line x1="12" y1="19" x2="12" y2="22" />
                                     </svg>
                                 )}
+                            </button>
+
+                            {/* 打断键（ib 式）：对方说话时可用，点了立即停播回到聆听 */}
+                            <button
+                                onClick={() => {
+                                    if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
+                                    if (stateRef.current === "AI_SPEAKING") {
+                                        setInterimText("");
+                                        setCallState("IDLE");
+                                    }
+                                }}
+                                className="ui-call-btn ui-call-btn-muted"
+                                disabled={callState !== "AI_SPEAKING"}
+                                aria-label="打断"
+                                title="打断"
+                            >
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                                    <rect x="6.8" y="6.8" width="10.4" height="10.4" rx="2" />
+                                </svg>
                             </button>
 
                             {/* Hangup */}
@@ -1659,6 +1729,262 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 />
             )}
 
+            {/* 通话内语音接口设置面板（OpenAI 兼容 STT / LLM / TTS） */}
+            {showCallApiPanel && (
+                <CallApiSettingsPanel
+                    characterId={session.contactId}
+                    onClose={() => setShowCallApiPanel(false)}
+                    onSaved={() => setCallNotice("语音配置已保存，下一通电话生效")}
+                />
+            )}
+
+        </div>
+    );
+}
+
+// ── 麦克风音量波形 ────────────────────────────────────
+
+/** 实时音量波形条：读 micLevelRef（0~1），免提聆听/录音时显示。
+ *  用 rAF 刷新 + ref 驱动，不触发 React 重渲染。 */
+function MicWave({ levelRef, height = 26 }: { levelRef: React.MutableRefObject<number>; height?: number }) {
+    const barsRef = useRef<HTMLDivElement | null>(null);
+    useEffect(() => {
+        let raf = 0;
+        const smooth = [0, 0, 0, 0, 0];
+        const tick = () => {
+            const el = barsRef.current;
+            if (el) {
+                const v = Math.min(1, levelRef.current);
+                for (let i = 0; i < 5; i++) {
+                    // 中间杆灵敏度高，两侧低——形成对称波形
+                    const w = [0.55, 0.8, 1, 0.8, 0.55][i];
+                    const jitter = 0.85 + Math.random() * 0.3;
+                    smooth[i] = smooth[i] * 0.65 + (v * w * jitter) * 0.35;
+                    const bar = el.children[i] as HTMLDivElement | undefined;
+                    if (bar) bar.style.height = `${Math.max(4, Math.round(smooth[i] * height))}px`;
+                }
+            }
+            raf = requestAnimationFrame(tick);
+        };
+        raf = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(raf);
+    }, [levelRef, height]);
+    return (
+        <div ref={barsRef} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 4, height, flexShrink: 0 }}>
+            {[0, 1, 2, 3, 4].map(i => (
+                <div key={i} style={{
+                    width: 4, borderRadius: 2, height: 4,
+                    background: "rgba(255,255,255,0.85)",
+                    transition: "height 80ms linear",
+                }} />
+            ))}
+        </div>
+    );
+}
+
+// ── 通话内语音接口设置面板 ─────────────────────────────
+
+/** 面板输入框统一样式（深底浅字） */
+const CALL_PANEL_INPUT: CSSProperties = {
+    width: "100%",
+    padding: "8px 10px",
+    borderRadius: 10,
+    border: "1px solid rgba(255,255,255,0.25)",
+    background: "rgba(255,255,255,0.12)",
+    color: "#fff",
+    fontSize: 13,
+    outline: "none",
+};
+
+/** STT 独立配置的 localStorage key：不改全局语音配置，只服务通话页 STT 链路。 */
+const CALL_STT_OVERRIDE_KEY = "call-stt-override-v1";
+
+type CallSttOverride = { baseUrl: string; apiKey: string; model: string; language: string; prompt: string };
+
+function loadCallSttOverride(): CallSttOverride | null {
+    try {
+        const raw = window.localStorage.getItem(CALL_STT_OVERRIDE_KEY);
+        return raw ? JSON.parse(raw) as CallSttOverride : null;
+    } catch { return null; }
+}
+
+/**
+ * 通话内 API 配置面板：可视化配置 OpenAI 兼容 STT（地址/Key/模型/语言/提示词）。
+ * 支持两种来源：① 独立覆盖配置（存 localStorage，优先级最高）；
+ * ② 复用设置页的语音配置（只读展示，在设置 → 语音里改）。
+ */
+function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
+    characterId: string;
+    onClose: () => void;
+    onSaved?: () => void;
+}) {
+    const [override, setOverride] = useState<CallSttOverride | null>(null);
+    const [reused, setReused] = useState<CloudSttConfig | null>(null);
+    const [showKey, setShowKey] = useState(false);
+    const [baseUrl, setBaseUrl] = useState("");
+    const [apiKey, setApiKey] = useState("");
+    const [model, setModel] = useState("whisper-1");
+    const [language, setLanguage] = useState("zh");
+    const [prompt, setPrompt] = useState("");
+
+    useEffect(() => {
+        const ov = loadCallSttOverride();
+        setOverride(ov);
+        if (ov) {
+            setBaseUrl(ov.baseUrl); setApiKey(ov.apiKey); setModel(ov.model || "whisper-1");
+            setLanguage(ov.language || "zh"); setPrompt(ov.prompt || "");
+        }
+        setReused(resolveCloudSttConfig(characterId));
+    }, [characterId]);
+
+    const handleSave = () => {
+        if (!apiKey.trim() || !baseUrl.trim()) {
+            setOverride({ baseUrl, apiKey, model, language, prompt });
+            // 空配置＝清除覆盖，回落到全局语音配置
+            window.localStorage.removeItem(CALL_STT_OVERRIDE_KEY);
+        } else {
+            const cfg: CallSttOverride = {
+                baseUrl: baseUrl.trim().replace(/\/+$/, ""),
+                apiKey: apiKey.trim(), model: model.trim() || "whisper-1",
+                language: language.trim() || "zh", prompt: prompt.trim(),
+            };
+            window.localStorage.setItem(CALL_STT_OVERRIDE_KEY, JSON.stringify(cfg));
+            setOverride(cfg);
+        }
+        onSaved?.();
+        onClose();
+    };
+
+    return (
+        <div
+            style={{
+                position: "absolute", inset: 0, zIndex: 60,
+                background: "rgba(0,0,0,0.55)", backdropFilter: "blur(6px)",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                padding: 20,
+            }}
+            onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+        >
+            <div style={{
+                width: "100%", maxWidth: 380, maxHeight: "82vh", overflow: "auto",
+                borderRadius: 16, padding: 16,
+                background: "rgba(24,24,28,0.92)", color: "#fff",
+                display: "flex", flexDirection: "column", gap: 10,
+            }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <div style={{ fontSize: 15, fontWeight: 600 }}>语音识别（STT）配置</div>
+                    <button
+                        type="button" onClick={onClose} aria-label="关闭"
+                        style={{ background: "none", border: "none", color: "#fff", fontSize: 18, cursor: "pointer" }}
+                    >✕</button>
+                </div>
+                <div style={{ fontSize: 11.5, opacity: 0.75, lineHeight: 1.5 }}>
+                    OpenAI 兼容接口（如官方 whisper-1、硅基流动 SenseVoiceSmall 等中转）。
+                    保存后本机所有通话的「听」走这里；「说」仍用角色绑定的语音配置（设置 → 语音）。
+                </div>
+
+                <label style={{ fontSize: 12, opacity: 0.85 }}>
+                    接口地址 Base URL
+                    <input
+                        value={baseUrl}
+                        onChange={e => setBaseUrl(e.target.value)}
+                        placeholder="https://api.openai.com/v1"
+                        style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
+                    />
+                </label>
+
+                <label style={{ fontSize: 12, opacity: 0.85 }}>
+                    API Key
+                    <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                        <input
+                            value={apiKey}
+                            onChange={e => setApiKey(e.target.value)}
+                            type={showKey ? "text" : "password"}
+                            placeholder="sk-..."
+                            style={{ ...CALL_PANEL_INPUT, flex: 1 }}
+                        />
+                        <button
+                            type="button"
+                            onClick={() => setShowKey(v => !v)}
+                            style={{
+                                padding: "0 10px", borderRadius: 10, fontSize: 12, cursor: "pointer",
+                                border: "1px solid rgba(255,255,255,0.25)",
+                                background: "rgba(255,255,255,0.12)", color: "#fff",
+                            }}
+                        >{showKey ? "隐藏" : "显示"}</button>
+                    </div>
+                </label>
+
+                <label style={{ fontSize: 12, opacity: 0.85 }}>
+                    模型名称
+                    <input
+                        value={model}
+                        onChange={e => setModel(e.target.value)}
+                        placeholder="whisper-1"
+                        style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
+                    />
+                </label>
+
+                <label style={{ fontSize: 12, opacity: 0.85 }}>
+                    识别语言（如 zh / en，留空默认中文）
+                    <input
+                        value={language}
+                        onChange={e => setLanguage(e.target.value)}
+                        placeholder="zh"
+                        style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
+                    />
+                </label>
+
+                <label style={{ fontSize: 12, opacity: 0.85 }}>
+                    提示词 prompt（可选，帮模型认专有名词）
+                    <textarea
+                        value={prompt}
+                        onChange={e => setPrompt(e.target.value)}
+                        rows={2}
+                        placeholder="例如：对话中常出现的人名、术语"
+                        style={{ ...CALL_PANEL_INPUT, marginTop: 4, resize: "vertical", fontFamily: "inherit" }}
+                    />
+                </label>
+
+                {/* 复用全局语音配置的只读展示 */}
+                {!override && reused && (
+                    <div style={{ fontSize: 11.5, opacity: 0.7, lineHeight: 1.5, padding: 8, borderRadius: 8, background: "rgba(255,255,255,0.08)" }}>
+                        当前未单独配置，正在复用语音设置里的配置：
+                        {reused.baseUrl} · 模型 {reused.model}
+                    </div>
+                )}
+                {!override && !reused && (
+                    <div style={{ fontSize: 11.5, color: "rgba(255,190,120,0.9)", lineHeight: 1.5, padding: 8, borderRadius: 8, background: "rgba(255,150,80,0.15)" }}>
+                        尚未配置任何语音识别——这也是「只能打字」的原因。填上面的地址和 Key 即可开通免提通话。
+                    </div>
+                )}
+
+                <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                    <button
+                        type="button" onClick={handleSave}
+                        style={{
+                            flex: 1, padding: "10px 0", borderRadius: 10, border: "none",
+                            background: "#4f8cff", color: "#fff", fontSize: 14, fontWeight: 600, cursor: "pointer",
+                        }}
+                    >保存</button>
+                    {override && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                window.localStorage.removeItem(CALL_STT_OVERRIDE_KEY);
+                                setOverride(null);
+                                onSaved?.();
+                                onClose();
+                            }}
+                            style={{
+                                padding: "10px 14px", borderRadius: 10, cursor: "pointer",
+                                border: "1px solid rgba(255,255,255,0.3)",
+                                background: "rgba(255,255,255,0.1)", color: "#fff", fontSize: 13,
+                            }}
+                        >清除</button>
+                    )}
+                </div>
+            </div>
         </div>
     );
 }
