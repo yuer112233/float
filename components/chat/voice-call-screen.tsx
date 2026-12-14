@@ -14,6 +14,7 @@ import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
 import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
 import { isCallRecordingSupported, resolveCloudSttConfig, type CloudSttConfig } from "@/lib/stt-cloud";
+import { loadCallTtsOverride, saveCallTtsOverride, resolveCallTtsConfig, callTtsAsVoiceConfig, type CallTtsOverride } from "@/lib/call-api-config";
 import { useCallHandsfree } from "./use-call-handsfree";
 import { suspendKeepAliveForCall, resumeKeepAliveAfterCall } from "@/lib/use-weixin-bridge";
 import { BilingualTextBlock } from "./message-bubble";
@@ -190,6 +191,9 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     const pausedAtRef = useRef<number | null>(null);
     const minimizedRef = useRef(false);
     const stateRef = useRef<string>("CONNECTING");
+    // 对话轮代际号：用户打断（开口/打字发送）时自增，作废上一轮尚未落地的
+    // 生成与播报结果，避免旧回复在新一轮里突然冒出来。
+    const turnGenRef = useRef(0);
     const interimTextRef = useRef<string>("");  // ref 版本，闭包安全
     const sttWarningShownRef = useRef(false);
     // 自动搭话：下一次可开口的时刻（毫秒时间戳）
@@ -494,7 +498,27 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
     // ── Full conversation turn ──────────────────────
 
+    // ── 打断（Barge-in）─────────────────────────────
+    //
+    // 用户开口或打字发送时立刻掐断正在朗读的语音，并作废在途的那一轮回复
+    // （turnGen 自增），随后进入「听用户说 / 处理最新输入」的状态。
+    // 语音侧的音量触发在 useCallHandsfree 的 onBargeIn 里回调到这里。
+    const interruptCurrentReply = useCallback(() => {
+        turnGenRef.current += 1;
+        if (audioAbortRef.current) {
+            audioAbortRef.current();
+            audioAbortRef.current = null;
+        }
+        if (window.speechSynthesis) window.speechSynthesis.cancel();
+        setInterimText("");
+        if (stateRef.current === "AI_SPEAKING" || stateRef.current === "USER_SPEAKING") {
+            setCallState("IDLE");
+        }
+    }, []);
+
     const runConversationTurn = useCallback(async (userText?: string) => {
+        // 新一轮开始：记下代际号，后续每个 await 之后都校验是否已被打断
+        const gen = ++turnGenRef.current;
         // 用户开口：自动搭话重新计数（上限按「你开口后」重新算）
         if (userText) {
             autoTurnsRef.current = 0;
@@ -532,8 +556,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 signal: callTurnRef.current?.signal,
             }));
 
-            // Bail if call ended during generation
-            if (stateRef.current === "ENDED") return;
+            // Bail if call ended or superseded by user barge-in during generation
+            if (gen !== turnGenRef.current || stateRef.current === "ENDED") return;
 
             // 4. Process response
             const { cleanParts, messageIds, speechMessageIds } = processAIResponse(aiResponseText);
@@ -542,6 +566,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
             if (!displayText) {
                 // 这轮角色没说出内容：下次等更久，避免空转连发
+                if (gen !== turnGenRef.current) return;
                 emptyAutoTurnsRef.current += 1;
                 scheduleNextAutoChat();
                 setCallState("IDLE");
@@ -559,11 +584,14 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             // 永远没声音。用户要的是通话继续，语音就该继续。
             setCallState("AI_SPEAKING");
 
-            const voiceConfig = resolveVoiceConfig(session.contactId);
+            const ttsOverride = loadCallTtsOverride();
+            // 覆盖配置优先；没有则回落角色绑定的语音配置（不得改动原有来源）
+            const voiceConfig = ttsOverride ? callTtsAsVoiceConfig(ttsOverride) : resolveVoiceConfig(session.contactId);
             if (voiceConfig) {
                 try {
                     const audioBlob = await synthesizeSpeech(speechText, voiceConfig);
-                    if (stateRef.current === "ENDED") return;
+                    // 合成期间被打断（用户插话/打字）：这条音频作废，不播
+                    if (gen !== turnGenRef.current || stateRef.current === "ENDED") return;
 
                     if (audioBlob) {
                         // 存一份给「重听」用：不然每次重听都要重新调一次 TTS API，
@@ -596,14 +624,14 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 }
             }
 
-            if (stateRef.current !== "ENDED") {
+            if (gen === turnGenRef.current && stateRef.current !== "ENDED") {
                 emptyAutoTurnsRef.current = 0;
                 scheduleNextAutoChat();
                 setCallState("IDLE");
             }
         } catch (error: unknown) {
             console.error("[VoiceCall] Error:", error);
-            if (stateRef.current !== "ENDED") {
+            if (gen === turnGenRef.current && stateRef.current !== "ENDED") {
                 setSubtitles(prev => [...prev, {
                     id: `err-${Date.now()}`,
                     role: "assistant",
@@ -789,14 +817,20 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
     const handleTextSubmit = useCallback(() => {
         const text = typedText.trim();
-        if (!text || callState !== "IDLE") return;
+        if (!text) return;
+        const state = stateRef.current;
+        if (state === "CONNECTING" || state === "ENDED") return;
+        // 打字发送同样是打断：对方正在说 / 正在思考时，先掐断再立刻处理最新输入
+        if (state === "AI_SPEAKING" || state === "USER_SPEAKING" || state === "PROCESSING" || audioAbortRef.current) {
+            interruptCurrentReply();
+        }
         if (sttRef.current) {
             sttRef.current.abort();
             sttRef.current = null;
         }
         setTypedText("");
         runConversationTurn(text);
-    }, [typedText, callState, runConversationTurn]);
+    }, [typedText, interruptCurrentReply, runConversationTurn]);
 
     // 输入框左侧的"重回"键：不发送新内容，直接让对方基于当前上下文重新回复一次
     const handleRegenerate = useCallback(() => {
@@ -830,13 +864,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         },
         onError: (message) => { setCallNotice(message); },
         onBargeIn: () => {
-            // 打断：掐掉正在播的语音，回到待命（生成中的这轮不强 abort，
-            // 落库的回复照常完成，下一轮用户的话会接在后面）。
-            if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
-            if (stateRef.current === "AI_SPEAKING") {
-                setInterimText("");
-                setCallState("IDLE");
-            }
+            // 打断：掐掉正在播的语音，并作废在途的这轮回复（生成中的结果落地后会被丢弃）
+            interruptCurrentReply();
         },
     });
 
@@ -1368,7 +1397,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 <div
                     ref={subtitleScrollRef}
                     className="voicecall-subtitle-mask flex-1 min-h-0 overflow-auto px-5 py-[10px] flex flex-col gap-2 relative"
-                    {...(inputMode === "text" && callState !== "CONNECTING" && callState !== "ENDED" ? { "data-text-input": "" } : {})}
+                    {...(callState !== "CONNECTING" && callState !== "ENDED" ? { "data-text-input": "" } : {})}
                 >
                     {/* 排队中的消息：角色说完这轮就会自动发出去，让用户知道没丢 */}
                     {replyQueue.pending > 0 && (
@@ -1426,7 +1455,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                     )}
                 </div>
 
-                {inputMode === "text" && callState !== "CONNECTING" && callState !== "ENDED" && (
+                {/* 打字输入框常驻：语音和键盘并发可用，任何时刻都能打字发送（对方说话时可打断） */}
+                {callState !== "CONNECTING" && callState !== "ENDED" && (
                     <form
                         className="call-text-input-panel voicecall-text-input-panel call-text-input-row"
                         onSubmit={(e) => {
@@ -1453,13 +1483,17 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                                 value={typedText}
                                 onChange={e => setTypedText(e.target.value)}
                                 className="call-text-input"
-                                placeholder={callState === "IDLE" ? "输入你想说的话..." : "稍等对方说完..."}
-                                disabled={callState !== "IDLE"}
+                                placeholder={
+                                    callState === "IDLE" ? "输入你想说的话..."
+                                        : callState === "AI_SPEAKING" ? "打字直接发送，可打断对方..."
+                                        : "可以直接打字插话..."
+                                }
+                                enterKeyHint="send"
                             />
                             <button
                                 type="submit"
                                 className="call-text-send-btn"
-                                disabled={!typedText.trim() || callState !== "IDLE"}
+                                disabled={!typedText.trim()}
                                 aria-label="发送"
                             >
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
@@ -1482,9 +1516,9 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 {/* 降级提示（ib 式）：没配云端识别时明确说清原因和出路 */}
                 {androidTextInputOnly && callState !== "CONNECTING" && callState !== "ENDED" && (
                     <div className="text-center ts-12 opacity-80 px-5">
-                        这次通话没配语音识别，听不见你说话——请点「Aa」打字；TA 照常出声回你。
+                        这次通话没配语音识别，听不见你说话——直接打字也能聊；TA 照常出声回你。
                         想用嘴说：点右上角 ⚙ 直接配置，或设置 → 语音 → 加一个 OpenAI 兼容配置
-                        （填接口地址 + Key，识别模型如 whisper-1 / FunAudioLLM/SenseVoiceSmall）。
+                        （硅基流动填 https://api.siliconflow.cn/v1 + Key，模型 FunAudioLLM/SenseVoiceSmall）。
                     </div>
                 )}
 
@@ -1813,7 +1847,7 @@ function loadCallSttOverride(): CallSttOverride | null {
  * 支持两种来源：① 独立覆盖配置（存 localStorage，优先级最高）；
  * ② 复用设置页的语音配置（只读展示，在设置 → 语音里改）。
  */
-function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
+export function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
     characterId: string;
     onClose: () => void;
     onSaved?: () => void;
@@ -1823,18 +1857,33 @@ function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
     const [showKey, setShowKey] = useState(false);
     const [baseUrl, setBaseUrl] = useState("");
     const [apiKey, setApiKey] = useState("");
-    const [model, setModel] = useState("whisper-1");
+    const [model, setModel] = useState("FunAudioLLM/SenseVoiceSmall");
     const [language, setLanguage] = useState("zh");
     const [prompt, setPrompt] = useState("");
+
+    // TTS 覆盖配置（OpenAI 兼容 /audio/speech）
+    const [ttsOverride, setTtsOverride] = useState<CallTtsOverride | null>(null);
+    const [ttsBaseUrl, setTtsBaseUrl] = useState("");
+    const [ttsApiKey, setTtsApiKey] = useState("");
+    const [ttsModel, setTtsModel] = useState("tts-1");
+    const [ttsVoice, setTtsVoice] = useState("alloy");
+    const [ttsResolved, setTtsResolved] = useState<CallTtsOverride | null>(null);
 
     useEffect(() => {
         const ov = loadCallSttOverride();
         setOverride(ov);
         if (ov) {
-            setBaseUrl(ov.baseUrl); setApiKey(ov.apiKey); setModel(ov.model || "whisper-1");
+            setBaseUrl(ov.baseUrl); setApiKey(ov.apiKey); setModel(ov.model || "FunAudioLLM/SenseVoiceSmall");
             setLanguage(ov.language || "zh"); setPrompt(ov.prompt || "");
         }
         setReused(resolveCloudSttConfig(characterId));
+        const tts = loadCallTtsOverride();
+        setTtsOverride(tts);
+        if (tts) {
+            setTtsBaseUrl(tts.baseUrl); setTtsApiKey(tts.apiKey);
+            setTtsModel(tts.model || "tts-1"); setTtsVoice(tts.voice || "alloy");
+        }
+        setTtsResolved(resolveCallTtsConfig(characterId));
     }, [characterId]);
 
     const handleSave = () => {
@@ -1845,11 +1894,25 @@ function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
         } else {
             const cfg: CallSttOverride = {
                 baseUrl: baseUrl.trim().replace(/\/+$/, ""),
-                apiKey: apiKey.trim(), model: model.trim() || "whisper-1",
+                apiKey: apiKey.trim(), model: model.trim() || "FunAudioLLM/SenseVoiceSmall",
                 language: language.trim() || "zh", prompt: prompt.trim(),
             };
             window.localStorage.setItem(CALL_STT_OVERRIDE_KEY, JSON.stringify(cfg));
             setOverride(cfg);
+        }
+        // TTS：留空＝清除覆盖，回落角色绑定
+        if (!ttsBaseUrl.trim() || !ttsApiKey.trim()) {
+            saveCallTtsOverride(null);
+            setTtsOverride(null);
+        } else {
+            const cfg: CallTtsOverride = {
+                baseUrl: ttsBaseUrl.trim().replace(/\/+$/, ""),
+                apiKey: ttsApiKey.trim(),
+                model: ttsModel.trim() || "tts-1",
+                voice: ttsVoice.trim() || "alloy",
+            };
+            saveCallTtsOverride(cfg);
+            setTtsOverride(cfg);
         }
         onSaved?.();
         onClose();
@@ -1879,8 +1942,8 @@ function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
                     >✕</button>
                 </div>
                 <div style={{ fontSize: 11.5, opacity: 0.75, lineHeight: 1.5 }}>
-                    OpenAI 兼容接口（如官方 whisper-1、硅基流动 SenseVoiceSmall 等中转）。
-                    保存后本机所有通话的「听」走这里；「说」仍用角色绑定的语音配置（设置 → 语音）。
+                    OpenAI 兼容接口。硅基流动用户请填 https://api.siliconflow.cn/v1，模型 FunAudioLLM/SenseVoiceSmall；
+                    官方 OpenAI 则用 whisper-1。保存后本机所有通话的「听」走这里。
                 </div>
 
                 <label style={{ fontSize: 12, opacity: 0.85 }}>
@@ -1888,7 +1951,7 @@ function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
                     <input
                         value={baseUrl}
                         onChange={e => setBaseUrl(e.target.value)}
-                        placeholder="https://api.openai.com/v1"
+                        placeholder="https://api.siliconflow.cn/v1"
                         style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
                     />
                 </label>
@@ -1920,13 +1983,13 @@ function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
                     <input
                         value={model}
                         onChange={e => setModel(e.target.value)}
-                        placeholder="whisper-1"
+                        placeholder="FunAudioLLM/SenseVoiceSmall"
                         style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
                     />
                 </label>
 
                 <label style={{ fontSize: 12, opacity: 0.85 }}>
-                    识别语言（如 zh / en，留空默认中文）
+                    识别语言（仅 whisper 系模型生效，SenseVoice 自带识别）
                     <input
                         value={language}
                         onChange={e => setLanguage(e.target.value)}
@@ -1936,7 +1999,7 @@ function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
                 </label>
 
                 <label style={{ fontSize: 12, opacity: 0.85 }}>
-                    提示词 prompt（可选，帮模型认专有名词）
+                    提示词 prompt（可选，仅 whisper 系模型生效）
                     <textarea
                         value={prompt}
                         onChange={e => setPrompt(e.target.value)}
@@ -1958,6 +2021,70 @@ function CallApiSettingsPanel({ characterId, onClose, onSaved }: {
                         尚未配置任何语音识别——这也是「只能打字」的原因。填上面的地址和 Key 即可开通免提通话。
                     </div>
                 )}
+
+                {/* TTS 覆盖配置（OpenAI 兼容 /audio/speech） */}
+                <div style={{ fontSize: 15, fontWeight: 600, marginTop: 8 }}>语音合成（TTS）配置</div>
+                <div style={{ fontSize: 11.5, opacity: 0.75, lineHeight: 1.5 }}>
+                    留空则继续使用角色绑定的声音配置（设置 → 语音 / 绑定管理）。填写后「说」走这里。
+                </div>
+
+                <label style={{ fontSize: 12, opacity: 0.85 }}>
+                    接口地址 Base URL
+                    <input
+                        value={ttsBaseUrl}
+                        onChange={e => setTtsBaseUrl(e.target.value)}
+                        placeholder="https://api.openai.com/v1"
+                        style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
+                    />
+                </label>
+
+                <label style={{ fontSize: 12, opacity: 0.85 }}>
+                    API Key
+                    <input
+                        value={ttsApiKey}
+                        onChange={e => setTtsApiKey(e.target.value)}
+                        type={showKey ? "text" : "password"}
+                        placeholder="sk-..."
+                        style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
+                    />
+                </label>
+
+                <div style={{ display: "flex", gap: 8 }}>
+                    <label style={{ fontSize: 12, opacity: 0.85, flex: 1 }}>
+                        模型
+                        <input
+                            value={ttsModel}
+                            onChange={e => setTtsModel(e.target.value)}
+                            placeholder="tts-1"
+                            style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
+                        />
+                    </label>
+                    <label style={{ fontSize: 12, opacity: 0.85, flex: 1 }}>
+                        音色 Voice
+                        <input
+                            value={ttsVoice}
+                            onChange={e => setTtsVoice(e.target.value)}
+                            placeholder="alloy"
+                            style={{ ...CALL_PANEL_INPUT, marginTop: 4 }}
+                        />
+                    </label>
+                </div>
+
+                {!ttsOverride && ttsResolved && (
+                    <div style={{ fontSize: 11.5, opacity: 0.7, lineHeight: 1.5, padding: 8, borderRadius: 8, background: "rgba(255,255,255,0.08)" }}>
+                        当前未单独配置 TTS，正在使用角色绑定的声音配置。
+                    </div>
+                )}
+                {ttsOverride && (
+                    <div style={{ fontSize: 11.5, opacity: 0.7, lineHeight: 1.5, padding: 8, borderRadius: 8, background: "rgba(255,255,255,0.08)" }}>
+                        TTS 覆盖已生效：{ttsOverride.baseUrl} · {ttsOverride.model} · {ttsOverride.voice}
+                    </div>
+                )}
+
+                {/* LLM 说明：通话对话模型由角色绑定决定（设置 → 绑定管理），此处只读展示 */}
+                <div style={{ fontSize: 11.5, opacity: 0.7, lineHeight: 1.5, padding: 8, borderRadius: 8, background: "rgba(255,255,255,0.08)", marginTop: 4 }}>
+                    对话模型（LLM）沿用角色绑定的 API 配置（设置 → 绑定管理），保持角色人设与回复来源不变。
+                </div>
 
                 <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
                     <button

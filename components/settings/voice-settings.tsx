@@ -854,9 +854,9 @@ export function VoiceSettings() {
                                                         type="text"
                                                         value={config.sttModel || ""}
                                                         onChange={(e) => updateConfig(config.id, { sttModel: e.target.value })}
-                                                        placeholder="whisper-1（留空使用默认）"
+                                                        placeholder="FunAudioLLM/SenseVoiceSmall（留空使用默认）"
                                                     />
-                                                    <span className="menu-desc ml-1">通话「按住说话」用它把录音转成文字（非 iOS 设备生效），走同一个接口地址与密钥</span>
+                                                    <span className="menu-desc ml-1">通话识别用它把录音转成文字：硅基流动填 FunAudioLLM/SenseVoiceSmall，官方 OpenAI 填 whisper-1；走同一个接口地址与密钥</span>
                                                 </div>
                                             </>
                                         )}

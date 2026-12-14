@@ -14,7 +14,9 @@ import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
 import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
 import { isCallRecordingSupported, resolveCloudSttConfig } from "@/lib/stt-cloud";
+import { loadCallTtsOverride, resolveCallTtsConfig, callTtsAsVoiceConfig } from "@/lib/call-api-config";
 import { useHoldToTalk } from "./use-hold-to-talk";
+import { useCallHandsfree } from "./use-call-handsfree";
 import { suspendKeepAliveForCall, resumeKeepAliveAfterCall } from "@/lib/use-weixin-bridge";
 import { BilingualTextBlock } from "./message-bubble";
 import { splitBilingualText } from "@/lib/bilingual-text";
@@ -33,6 +35,7 @@ import { useCallReplyQueue } from "./use-call-reply-queue";
 import { CallSubtitleItem, type CallSubtitleAction } from "./call-subtitle-item";
 import { stopShellCallOverlay } from "@/lib/shell-call-overlay";
 import { beginTurn, type TurnHandle } from "@/lib/turn-coordinator";
+import { CallApiSettingsPanel } from "./voice-call-screen";
 
 // ── Types ───────────────────────────────────────────
 
@@ -79,13 +82,18 @@ function stripBilingualForSpeech(text: string): string {
 
 export function VideoCallScreen({ session, character, onEnd, onConnect, initiator = "user", minimized = false, onMinimize, onRestore }: VideoCallScreenProps) {
     // 同 voice-call-screen：iOS 保留 Web Speech 免提 + Web Audio 播放；
-    // 其余设备改按住说话 + 云端转写，播放走媒体元素。没配识别时回落旧行为。
+    // 其余设备优先 ib 式免提持续听（配了云端识别时），退化为按住说话 + 云端转写，
+    // 播放走媒体元素。没配识别时回落旧行为。
     const iosDeviceRef = useRef(isIOSDevice());
     const iosDevice = iosDeviceRef.current;
     const holdToTalkRef = useRef(
         !iosDeviceRef.current && isCallRecordingSupported() && resolveCloudSttConfig(session.contactId) !== null,
     );
     const holdToTalk = holdToTalkRef.current;
+    // 免提持续听（ib 式）：非 iOS 且配了云端 STT 时，整通电话一直开麦、
+    // 说完自动发、AI 播报时开口可打断。与语音通话屏同一套交互。
+    const handsfreeRef = useRef(holdToTalkRef.current);
+    const handsfree = handsfreeRef.current;
     const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
     const androidTextInputOnly = androidTextInputOnlyRef.current;
     const playCallAudio = iosDevice ? playAudioBlob : playAudioBlobViaMediaElement;
@@ -117,6 +125,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
     const [cameraError, setCameraError] = useState<string | null>(null);
     const [pipSwapped, setPipSwapped] = useState(false);
     const [showSttWarning, setShowSttWarning] = useState(false);
+    // 通话内语音接口设置面板（STT / TTS，OpenAI 兼容）
+    const [showCallApiPanel, setShowCallApiPanel] = useState(false);
     // 重听缓存：一句合成过就不再重复调 TTS（既慢又费额度）。
     // 与语音通话屏同一套：容量上限，编辑/删除/重生成时作废对应条目。
     const audioCacheRef = useRef<Map<string, Blob>>(new Map());
@@ -140,6 +150,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
     const pausedAtRef = useRef<number | null>(null);
     const minimizedRef = useRef(false);
     const stateRef = useRef<string>("CONNECTING");
+    // 对话轮代际号：打断时自增，作废上一轮未落地的生成/播报（与语音通话屏一致）
+    const turnGenRef = useRef(0);
     const interimTextRef = useRef<string>("");
     const sttWarningShownRef = useRef(false);
     const messagesRef = useRef<ChatMessage[]>([]);
@@ -491,7 +503,22 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
 
     // ── Full conversation turn ──────────────────────
 
+    // 打断（Barge-in）：掐断朗读 + 作废在途的一轮（与语音通话屏一致）
+    const interruptCurrentReply = useCallback(() => {
+        turnGenRef.current += 1;
+        if (audioAbortRef.current) {
+            audioAbortRef.current();
+            audioAbortRef.current = null;
+        }
+        if (window.speechSynthesis) window.speechSynthesis.cancel();
+        setInterimText("");
+        if (stateRef.current === "AI_SPEAKING" || stateRef.current === "USER_SPEAKING") {
+            setCallState("IDLE");
+        }
+    }, []);
+
     const runConversationTurn = useCallback(async (userText?: string) => {
+        const gen = ++turnGenRef.current;
         if (userText) {
             // 用户开口：自动搭话重新计数（上限按「你开口后」重新算）
             autoChatNotifyRef.current?.userSpoke();
@@ -512,7 +539,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                 signal: callTurnRef.current?.signal,
                 attachedImages: frame ? [frame] : undefined,
             }));
-            if (stateRef.current === "ENDED") return;
+            if (gen !== turnGenRef.current || stateRef.current === "ENDED") return;
 
             const { cleanParts, messageIds, speechMessageIds } = processAIResponse(aiResponseText);
             const displayText = cleanParts.join("\n");
@@ -520,6 +547,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
 
             if (!displayText) {
                 // 这轮角色没说出内容：通知自动搭话下次等更久，避免空转连发
+                if (gen !== turnGenRef.current) return;
                 autoChatNotifyRef.current?.assistantSpoke(false);
                 setCallState("IDLE");
                 return;
@@ -535,11 +563,14 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
             // 与语音通话屏的处理保持一致。
             setCallState("AI_SPEAKING");
 
-            const voiceConfig = resolveVoiceConfig(session.contactId);
+            const ttsOverride = loadCallTtsOverride();
+            // 覆盖配置优先；没有则回落角色绑定的语音配置（不得改动原有来源）
+            const voiceConfig = ttsOverride ? callTtsAsVoiceConfig(ttsOverride) : resolveVoiceConfig(session.contactId);
             if (voiceConfig && !isSpeakerMutedRef.current) {
                 try {
                     const audioBlob = await synthesizeSpeech(speechText, voiceConfig);
-                    if (stateRef.current === "ENDED") return;
+                    // 合成期间被打断：这条音频作废，不播
+                    if (gen !== turnGenRef.current || stateRef.current === "ENDED") return;
                     if (audioBlob && !isSpeakerMutedRef.current) {
                         // 存一份给「重听」用：不然每次重听都要重新调一次 TTS API
                         cacheAudio(subtitleId, audioBlob);
@@ -566,13 +597,13 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                 } catch (e) { console.warn("[VideoCall] TTS failed:", e); }
             }
 
-            if (stateRef.current !== "ENDED") {
+            if (gen === turnGenRef.current && stateRef.current !== "ENDED") {
                 // 说完一轮：安排下一次自动搭话
                 autoChatNotifyRef.current?.assistantSpoke(true);
                 setCallState("IDLE");
             }
         } catch (error: unknown) {
-            if (stateRef.current !== "ENDED") {
+            if (gen === turnGenRef.current && stateRef.current !== "ENDED") {
                 setSubtitles(prev => [...prev, { id: `err-${Date.now()}`, role: "assistant", text: `⚠️ ${error instanceof Error ? error.message : String(error)}` }]);
                 autoChatNotifyRef.current?.assistantSpoke(false);
                 setCallState("IDLE");
@@ -665,11 +696,17 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
 
     const handleTextSubmit = useCallback(() => {
         const text = typedText.trim();
-        if (!text || callState !== "IDLE") return;
+        if (!text) return;
+        const state = stateRef.current;
+        if (state === "CONNECTING" || state === "ENDED") return;
+        // 打字发送同样是打断：掐断朗读并作废在途回复，立刻处理最新输入
+        if (state === "AI_SPEAKING" || state === "USER_SPEAKING" || state === "PROCESSING" || audioAbortRef.current) {
+            interruptCurrentReply();
+        }
         if (sttRef.current) { sttRef.current.abort(); sttRef.current = null; }
         setTypedText("");
         runConversationTurn(text);
-    }, [typedText, callState, runConversationTurn]);
+    }, [typedText, interruptCurrentReply, runConversationTurn]);
 
     // 输入框左侧的"重回"键：不发送新内容，直接让对方基于当前上下文重新回复一次
     const handleRegenerate = useCallback(() => {
@@ -681,9 +718,11 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
     // 按住说话（非 iOS）：按下录音，松开转写后走对话轮
     const holdInput = useHoldToTalk({
         characterId: session.contactId,
-        canStart: () => stateRef.current === "IDLE",
+        // 对方说话时也能按下麦克风插话（按下即打断当前朗读）
+        canStart: () => stateRef.current !== "CONNECTING" && stateRef.current !== "ENDED",
         onRecordingStart: () => {
             setInterimText("");
+            if (stateRef.current === "AI_SPEAKING") interruptCurrentReply();
             if (stateRef.current === "IDLE") setCallState("USER_SPEAKING");
         },
         onTranscribeStart: () => {
@@ -697,6 +736,46 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         },
     });
 
+    // 免提持续听（ib 式，非 iOS + 已配云端识别）：整通电话一直开麦，说完自动发。
+    // AI 播报期间继续监听，用户连续开口 ~0.42s 即打断正在播的语音。
+    const [callNotice, setCallNotice] = useState<string | null>(null);
+    const handsfreeInput = useCallHandsfree({
+        characterId: session.contactId,
+        enabled: () => handsfree && stateRef.current !== "CONNECTING" && stateRef.current !== "ENDED",
+        isAISpeaking: () => stateRef.current === "AI_SPEAKING",
+        onUserSpeechStart: () => {
+            if (stateRef.current === "IDLE") setCallState("USER_SPEAKING");
+        },
+        onUserSpeechEnd: () => {
+            if (stateRef.current === "USER_SPEAKING") setCallState("PROCESSING");
+        },
+        onTranscript: (text) => { void runConversationTurn(text); },
+        onIdle: () => {
+            if (stateRef.current === "USER_SPEAKING" || stateRef.current === "PROCESSING") {
+                setInterimText("");
+                setCallState("IDLE");
+            }
+        },
+        onError: (message) => { setCallNotice(message); },
+        onBargeIn: () => {
+            // 开口打断：掐断朗读并作废在途回复（与语音通话屏一致）
+            interruptCurrentReply();
+        },
+    });
+
+    // 免提监听生命周期：接通后开启；静音/文字模式/挂断时停。AI_SPEAKING 不关麦。
+    useEffect(() => {
+        if (!handsfree) return;
+        const shouldListen =
+            callState !== "CONNECTING" && callState !== "ENDED"
+            && inputMode === "voice" && !isMuted;
+        if (shouldListen && !handsfreeInput.activeRef.current) {
+            handsfreeInput.start();
+        } else if (!shouldListen && handsfreeInput.activeRef.current) {
+            handsfreeInput.stop();
+        }
+    }, [handsfree, callState, inputMode, isMuted, handsfreeInput]);
+
     // ── Hangup ──────────────────────────────────────
 
     const handleHangup = useCallback(() => {
@@ -704,6 +783,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         stopShellCallOverlay();
         setCallState("ENDED");
         if (sttRef.current) { sttRef.current.abort(); sttRef.current = null; }
+        // 停免提监听（释放麦克风）
+        handsfreeInput.stop();
         if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
         stopCameraStream();
         if (window.speechSynthesis) window.speechSynthesis.cancel();
@@ -715,7 +796,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         });
         messagesRef.current = [...messagesRef.current, endMsg];
         setTimeout(() => onEnd(), 1500);
-    }, [session.id, callDuration, onEnd, stopCameraStream]);
+    }, [session.id, callDuration, onEnd, stopCameraStream, handsfreeInput]);
 
     // ── 字幕操作：重听 / 编辑 / 删除 / 重新生成 ──
     //
@@ -728,7 +809,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         if (!text) return;
         if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
         const cached = audioCacheRef.current.get(sub.id);
-        const voiceConfig = cached ? null : resolveVoiceConfig(session.contactId);
+        const ttsOverride = cached ? null : loadCallTtsOverride();
+        const voiceConfig = cached ? null : (ttsOverride ? callTtsAsVoiceConfig(ttsOverride) : resolveVoiceConfig(session.contactId));
         if (!cached && !voiceConfig) return;
         setReplayingId(sub.id);
         try {
@@ -1066,7 +1148,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                 <div className="videocall-toast" role="status" aria-live="polite">{cameraError}</div>
             )}
 
-            {inputMode === "text" && callState !== "CONNECTING" && callState !== "ENDED" && (
+            {/* 打字输入框常驻：语音/键盘并发，对方说话时打字发送可直接打断 */}
+            {callState !== "CONNECTING" && callState !== "ENDED" && (
                 <form
                     className={`call-text-input-panel videocall-text-input-panel call-text-input-row${androidTextInputOnly ? " videocall-text-input-panel-android" : ""}`}
                     onSubmit={(e) => {
@@ -1093,13 +1176,17 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                             value={typedText}
                             onChange={e => setTypedText(e.target.value)}
                             className="call-text-input"
-                            placeholder={callState === "IDLE" ? "输入你想说的话..." : "稍等对方说完..."}
-                            disabled={callState !== "IDLE"}
+                            placeholder={
+                                callState === "IDLE" ? "输入你想说的话..."
+                                    : callState === "AI_SPEAKING" ? "打字直接发送，可打断对方..."
+                                    : "可以直接打字插话..."
+                            }
+                            enterKeyHint="send"
                         />
                         <button
                             type="submit"
                             className="call-text-send-btn"
-                            disabled={!typedText.trim() || callState !== "IDLE"}
+                            disabled={!typedText.trim()}
                             aria-label="发送"
                         >
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
@@ -1319,6 +1406,18 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                                 <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
                             </svg>
                         </button>
+
+                        {/* 通话语音接口设置（STT / TTS） */}
+                        <button
+                            onClick={() => setShowCallApiPanel(true)}
+                            className="ui-call-btn ui-call-btn-sm ui-call-btn-muted"
+                            aria-label="通话语音接口设置"
+                            title="STT / TTS 语音接口配置"
+                        >
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="6.8" y="6.8" width="10.4" height="10.4" rx="2" />
+                            </svg>
+                        </button>
                     </>
                 ) : callState === "CONNECTING" && initiator === "character" ? (
                     /* Incoming call: accept + decline */
@@ -1370,6 +1469,39 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                 />
             )}
 
+            {/* 通话内临时提示（识别失败/麦克风被拒等），几秒后自动消失 */}
+            {callNotice && (
+                <div
+                    style={{
+                        position: "absolute", left: 16, right: 16, bottom: 130, zIndex: 55,
+                        padding: "10px 14px", borderRadius: 12,
+                        background: "rgba(20,20,24,0.9)", color: "#fff",
+                        fontSize: 12.5, lineHeight: 1.5, textAlign: "center",
+                    }}
+                    onClick={() => setCallNotice(null)}
+                >{callNotice}</div>
+            )}
+            <CallNoticeAutoDismiss notice={callNotice} onDone={() => setCallNotice(null)} />
+
+            {/* 通话内语音接口设置面板（OpenAI 兼容 STT / TTS） */}
+            {showCallApiPanel && (
+                <CallApiSettingsPanel
+                    characterId={session.contactId}
+                    onClose={() => setShowCallApiPanel(false)}
+                    onSaved={() => setCallNotice("语音配置已保存，下一轮对话生效")}
+                />
+            )}
+
         </div>
     );
+}
+
+/** callNotice 的自动消失定时器（独立小组件，避免主组件 effect 依赖抖动） */
+function CallNoticeAutoDismiss({ notice, onDone }: { notice: string | null; onDone: () => void }) {
+    useEffect(() => {
+        if (!notice) return;
+        const t = window.setTimeout(onDone, 4000);
+        return () => window.clearTimeout(t);
+    }, [notice, onDone]);
+    return null;
 }
