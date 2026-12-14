@@ -14,7 +14,7 @@ import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
 import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
 import { isCallRecordingSupported, resolveCloudSttConfig } from "@/lib/stt-cloud";
-import { useHoldToTalk } from "./use-hold-to-talk";
+import { useCallHandsfree } from "./use-call-handsfree";
 import { suspendKeepAliveForCall, resumeKeepAliveAfterCall } from "@/lib/use-weixin-bridge";
 import { BilingualTextBlock } from "./message-bubble";
 import { splitBilingualText } from "@/lib/bilingual-text";
@@ -111,11 +111,13 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     // 没配 OpenAI 兼容识别时回落旧行为（安卓=文字输入）。
     const iosDeviceRef = useRef(isIOSDevice());
     const iosDevice = iosDeviceRef.current;
-    const holdToTalkRef = useRef(
+    const handsfreeRef = useRef(
         !iosDeviceRef.current && isCallRecordingSupported() && resolveCloudSttConfig(session.contactId) !== null,
     );
-    const holdToTalk = holdToTalkRef.current;
-    const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
+    // 免提持续听（ib 式）：非 iOS 且配了云端识别时，整通电话一直开麦，
+    // 说完自动发出、AI 播报时开口可打断。替代原「按住说话」。
+    const handsfree = handsfreeRef.current;
+    const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !handsfreeRef.current);
     const androidTextInputOnly = androidTextInputOnlyRef.current;
     const playCallAudio = iosDevice ? playAudioBlob : playAudioBlobViaMediaElement;
     const keyboardOffsetStyle = useCallKeyboardOffsetStyle();
@@ -655,7 +657,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     // ── Auto-listen: 进入 IDLE 自动开始监听 ────────
 
     const startListening = useCallback(() => {
-        if (holdToTalk) return; // 按住说话模式不用 Web Speech 自动监听
+        if (handsfree) return; // 免提模式走 use-call-handsfree，不用 Web Speech 自动监听
         if (androidTextInputOnly) {
             setInputMode("text");
             return;
@@ -731,11 +733,11 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             sttRef.current = null;
             showSttCompatibilityWarning();
         }
-    }, [androidTextInputOnly, holdToTalk, runConversationTurn, session.contactId, showSttCompatibilityWarning]);
+    }, [androidTextInputOnly, handsfree, runConversationTurn, session.contactId, showSttCompatibilityWarning]);
 
     // IDLE 时自动开启监听（按住说话模式无自动监听，识别只在按住期间发生）
     useEffect(() => {
-        if (holdToTalk) return;
+        if (handsfree) return;
         if (inputMode === "text" && sttRef.current) {
             sttRef.current.abort();
             sttRef.current = null;
@@ -755,7 +757,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             sttRef.current.abort();
             sttRef.current = null;
         }
-    }, [androidTextInputOnly, holdToTalk, callState, isMuted, inputMode, minimized, startListening]);
+    }, [androidTextInputOnly, handsfree, callState, isMuted, inputMode, minimized, startListening]);
 
     const handleInputModeToggle = useCallback(() => {
         if (androidTextInputOnly) {
@@ -802,24 +804,51 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         runConversationTurn();
     }, [callState, runConversationTurn]);
 
-    // 按住说话（非 iOS）：按下录音，松开转写后走对话轮
-    const holdInput = useHoldToTalk({
+    // 免提持续听（非 iOS，ib 式）：整通电话一直开麦，说完自动发。
+    // AI 播报（AI_SPEAKING）期间继续监听，用户连续开口 ~0.42s 即打断：
+    // 掐掉正在播的语音。识别成功走正常对话轮。
+    const handsfreeInput = useCallHandsfree({
         characterId: session.contactId,
-        canStart: () => stateRef.current === "IDLE",
-        onRecordingStart: () => {
-            setInterimText("");
+        enabled: () => handsfree && stateRef.current !== "CONNECTING" && stateRef.current !== "ENDED",
+        isAISpeaking: () => stateRef.current === "AI_SPEAKING",
+        onUserSpeechStart: () => {
             if (stateRef.current === "IDLE") setCallState("USER_SPEAKING");
         },
-        onTranscribeStart: () => {
+        onUserSpeechEnd: () => {
             if (stateRef.current === "USER_SPEAKING") setCallState("PROCESSING");
         },
         onTranscript: (text) => { void runConversationTurn(text); },
-        onError: () => {
+        onIdle: () => {
             if (stateRef.current === "USER_SPEAKING" || stateRef.current === "PROCESSING") {
+                setInterimText("");
+                setCallState("IDLE");
+            }
+        },
+        onBargeIn: () => {
+            // 打断：掐掉正在播的语音，回到待命（生成中的这轮不强 abort，
+            // 落库的回复照常完成，下一轮用户的话会接在后面）。
+            if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
+            if (stateRef.current === "AI_SPEAKING") {
+                setInterimText("");
                 setCallState("IDLE");
             }
         },
     });
+
+    // 免提监听的生命周期：接通后开启；静音/文字模式/挂断时停。
+    // AI_SPEAKING 期间不关麦（打断检测需要持续采集），hook 内部自行区分状态。
+    useEffect(() => {
+        if (!handsfree) return;
+        const shouldListen =
+            callState !== "CONNECTING" && callState !== "ENDED"
+            && inputMode === "voice" && !isMuted;
+        if (shouldListen && !handsfreeInput.activeRef.current) {
+            handsfreeInput.start();
+        } else if (!shouldListen && handsfreeInput.activeRef.current) {
+            handsfreeInput.stop();
+        }
+        // minimized 不停监听：悬浮窗里通话继续（与 ib 一致）
+    }, [handsfree, callState, inputMode, isMuted, handsfreeInput]);
 
     // ── Hangup ──────────────────────────────────────
 
@@ -833,6 +862,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             sttRef.current.abort();
             sttRef.current = null;
         }
+        // 停免提监听（释放麦克风）
+        handsfreeInput.stop();
 
         // Stop any ongoing audio playback
         if (audioAbortRef.current) {
@@ -855,7 +886,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
         // Delay then close
         setTimeout(() => onEnd(), 1500);
-    }, [session.id, callDuration, onEnd]);
+    }, [session.id, callDuration, onEnd, handsfreeInput]);
 
     // 保持 ref 指向最新的 handleHangup（原生浮窗的挂断事件要调到它）
     useEffect(() => { hangupRef.current = handleHangup; }, [handleHangup]);
@@ -1419,12 +1450,12 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                     </form>
                 )}
 
-                {/* 按住说话提示/错误行 */}
-                {holdToTalk && inputMode === "voice" && callState !== "CONNECTING" && callState !== "ENDED" && (
+                {/* 免提模式提示行：提醒用户直接开口即可 */}
+                {handsfree && inputMode === "voice" && callState !== "CONNECTING" && callState !== "ENDED" && (
                     <div className="text-center ts-12 opacity-80 px-5">
-                        {holdInput.recState === "recording" ? "松开发送"
-                            : holdInput.recState === "transcribing" ? "识别中…"
-                            : holdInput.error || "按住下方麦克风说话"}
+                        {isMuted ? "麦克风已静音"
+                            : callState === "AI_SPEAKING" ? "对方正在说话——开口即可打断"
+                            : "免提通话：像打电话一样开口就行，说完停一下会自动发出"}
                     </div>
                 )}
 
@@ -1433,9 +1464,9 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                     className="flex justify-center items-center gap-[40px] p-5"
                     style={{ paddingBottom: "max(30px, env(safe-area-inset-bottom))" }}
                 >
-                    {callState !== "ENDED" && callState !== "CONNECTING" ? holdToTalk ? (
+                    {callState !== "ENDED" && callState !== "CONNECTING" ? handsfree ? (
                         <>
-                            {/* 输入方式切换（按住说话模式不需要持续开麦，静音位改放 Aa 切换） */}
+                            {/* 免提模式：持续开麦，静音位保留 Aa 输入切换 */}
                             <button
                                 onClick={handleInputModeToggle}
                                 className="ui-call-btn ui-call-btn-muted"
@@ -1452,22 +1483,28 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                                 )}
                             </button>
 
-                            {/* 按住说话主按钮（文字模式下点按切回语音） */}
+                            {/* 麦克风状态按钮：免提下点击切换静音（持续听，不需按住） */}
                             <button
+                                onClick={() => setIsMuted(!isMuted)}
                                 className="ui-call-mic ui-call-mic-lg"
-                                style={{ touchAction: "none" }}
                                 data-state={
                                     inputMode === "text" ? "text"
-                                        : holdInput.recState === "recording" ? "speaking"
-                                        : callState === "IDLE" ? "idle"
+                                        : callState === "USER_SPEAKING" ? "speaking"
+                                        : callState === "IDLE" ? (isMuted ? "idle-muted" : "idle")
                                         : "busy"
                                 }
-                                aria-label={inputMode === "text" ? "切换到语音输入" : "按住说话"}
-                                title={inputMode === "text" ? "切换到语音输入" : "按住说话"}
-                                {...(inputMode === "voice" ? holdInput.pressHandlers : { onClick: handleInputModeToggle })}
+                                aria-label={isMuted ? "取消静音" : "静音"}
+                                title={isMuted ? "取消静音" : "静音"}
                             >
                                 {inputMode === "text" ? (
                                     <span className="ui-call-input-text-icon">Aa</span>
+                                ) : isMuted ? (
+                                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <line x1="1" y1="1" x2="23" y2="23" />
+                                        <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
+                                        <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2c0 .76-.13 1.48-.35 2.15" />
+                                        <line x1="12" y1="19" x2="12" y2="23" /><line x1="8" y1="23" x2="16" y2="23" />
+                                    </svg>
                                 ) : (
                                     <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                         <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />

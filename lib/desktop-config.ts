@@ -15,10 +15,6 @@ export type IconId =
   | "shopping"
   | "calendar"
   | "interview_magazine"
-  | "vnmode"
-  | "mapmode"
-  | "vnplay"
-  | "vnchapters"
   | "moments"
   | "group_chat"
   | "settings"
@@ -26,7 +22,6 @@ export type IconId =
   | "resources"
   | "resource_hub"
   | "characters"
-  | "worldbuilder"
   | "realitybridge"
   | "qa"
   | "mixology"
@@ -74,13 +69,11 @@ export const PAGE_2_DEFAULT: IconId[] = [
   "appmarket",
   "xiaohongshu",
   "dwelling",
-  "story",
-  "vnmode",
-  "mapmode"
+  "story"
 ];
 
 // 第三页放系统/工具类应用；生活、档案、照片墙、一起看单独放到第四页，避免与已有图标/组件抢位置。
-export const PAGE_3_DEFAULT: IconId[] = ["worldbuilder", "qa", "resource_hub", "realitybridge", "mixology", "heartcraft", "focuscompanion", "wallet", "anonymous_qa"];
+export const PAGE_3_DEFAULT: IconId[] = ["qa", "resource_hub", "realitybridge", "mixology", "heartcraft", "focuscompanion", "wallet", "anonymous_qa"];
 export const PAGE_4_DEFAULT: IconId[] = ["life", "archive", "memo", "photowall", "watchtogether", "callstats"];
 
 export const DOCK_DEFAULT: IconId[] = ["settings", "theme", "resources", "characters"];
@@ -110,10 +103,6 @@ export const ICONS: Record<IconId, IconMeta> = {
   shopping: { id: "shopping", label: "\u8D2D\u7269", tone: "var(--c-icon-amber)", placeholder: false },
   calendar: { id: "calendar", label: "\u65E5\u5386", tone: "var(--c-icon-rose)", placeholder: true },
   interview_magazine: { id: "interview_magazine", label: "在场", tone: "var(--c-icon-lilac)", placeholder: false },
-  vnmode: { id: "vnmode", label: "漫卷", tone: "var(--c-icon-rose)", placeholder: false },
-  mapmode: { id: "mapmode", label: "冒险", tone: "var(--c-icon-amber)", placeholder: false },
-  vnplay: { id: "vnplay", label: "漫卷播放", tone: "var(--c-icon-rose)", placeholder: true },
-  vnchapters: { id: "vnchapters", label: "章节", tone: "var(--c-icon-rose)", placeholder: true },
   moments: { id: "moments", label: "\u670B\u53CB\u5708", tone: "var(--c-icon-lilac)", placeholder: false },
   group_chat: { id: "group_chat", label: "\u7FA4\u804A", tone: "var(--c-icon-teal)", placeholder: false },
   realitybridge: { id: "realitybridge", label: "现实桥", tone: "var(--c-icon-teal)", placeholder: false },
@@ -127,13 +116,6 @@ export const ICONS: Record<IconId, IconMeta> = {
     tone: "var(--c-icon-lilac)",
     placeholder: false,
     path: "/characters"
-  },
-  worldbuilder: {
-    id: "worldbuilder",
-    label: "筑境",
-    tone: "var(--c-icon-amber)",
-    placeholder: false,
-    path: "/world-builder"
   },
   qa: { id: "qa", label: "工坊", tone: "var(--c-icon-qa, #4a505c99)", placeholder: false },
   mixology: { id: "mixology", label: "独家特调", tone: "var(--c-icon-violet)", placeholder: false },
