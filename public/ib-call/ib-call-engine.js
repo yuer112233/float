@@ -654,6 +654,7 @@ function _ibcHexToBuf(h){
 }
 /*IBCALL-PURE-END*/
 const IBCALL=(function(){
+var _ibcMicFail='';
 'use strict';
 const SR=16000;
 const UI={};
@@ -967,7 +968,7 @@ async function openCall(opts){
   asrOff=!vtReady();
   var vidTypeSel=(wantVid&&cs.vidIn==='type');if(vidTypeSel)asrOff=true;
   if(!c.apiKey&&!c._group){toast('这个角色还没有配置 API Key，请先在 float 的 API 设置里填写');return}/* 手机端：群聊看成员 */
-  if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){asrOff=true;toast(window.isSecureContext?'此环境不支持麦克风——转打字模式':'非 HTTPS 环境浏览器禁用麦克风——转打字模式')}/* 手机端：#5 降级而非拒绝进入 */
+  if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){asrOff=true;_ibcMicFail=window.isSecureContext?'no-media-devices':'insecure-context';toast(window.isSecureContext?'此环境不支持麦克风——转打字模式':'非 HTTPS 环境浏览器禁用麦克风——转打字模式')}/* 手机端：#5 降级而非拒绝进入 */
   cfg=c;threadId=_activeThread?_activeThread.id:'';myKey=_keyOf(cfg.id,threadId);_spkFid='';_spkNm='';_capNm='';_voiceFid='';/* 手机端 */
   ensureUI();if(!built){toast('通话界面初始化失败');return}
   const _efO=_callEffMerge(cs,c.id);langMode=(_efO.lang&&{en:1,ja:1,ko:1}[_efO.lang])?_efO.lang:'';if(c._group)langMode='';rawCur=0;_confSig='';/* v138-c：③④；手机端：#2 外语模式按该 API 有效值 */
@@ -981,7 +982,7 @@ async function openCall(opts){
   
   if(!asrOff){
     try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
-    catch(err){stream=null;asrOff=true;toast('麦克风不可用（'+String((err&&err.message)||err).slice(0,50)+'）——转打字模式')}
+    catch(err){stream=null;asrOff=true;_ibcMicFail=String((err&&err.name)||err||'getUserMedia-failed');toast('麦克风不可用（'+String((err&&err.message)||err).slice(0,50)+'）——转打字模式')}
   }
   try{
     if(!asrOff&&stream){
@@ -2011,7 +2012,8 @@ async function testSpeak(ov){/* 手机端：#2 可传入一套合并后的配置
 }
 try{window.cloudFetchTTS=cloudFetchTTS;window._ibcCleanSent=_ibcCleanSent}catch(e){}/* 手机端：#2 供 IBVB 语音条模块复用（本块是 IIFE） */
 return{open:openCall,end:endCall,test:testSpeak,active:function(){return isOpen},vid:function(){return vidOn},
-  _onDelta:onDelta,_onAiMsg:onAiMsg,_onTurnEnd:onTurnEnd};
+  _onDelta:onDelta,_onAiMsg:onAiMsg,_onTurnEnd:onTurnEnd,
+  micState:function(){return{asrOff:!!asrOff,hasStream:!!stream,sttReady:vtReady(),fail:_ibcMicFail}}};
 })();
 try{window._IBCALL=IBCALL}catch(e){}
 
@@ -2028,6 +2030,7 @@ window.__ibCallApi = {
   test: function (cfg) { return IBCALL.test(cfg); },
   active: function () { return IBCALL.active(); },
   vid: function () { return IBCALL.vid(); },
+  micState: function () { return IBCALL.micState ? IBCALL.micState() : null; },
   _onDelta: function (c, t, spk) { return IBCALL._onDelta(c, t, spk); },
   _onAiMsg: function (c, am, spk) { return IBCALL._onAiMsg(c, am, spk); },
   _onTurnEnd: function (c) { return IBCALL._onTurnEnd(c); },

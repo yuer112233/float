@@ -429,7 +429,11 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
             }
         }
-        if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
+        // 系统权限弹窗期间页面可能已重载/销毁，此时 grant/deny 会抛异常；
+        // 旧实现没兜住，用户点「允许」就直接闪退。这里吞掉失效的 request。
+        runCatching {
+            if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
+        }
     }
 
     private fun webResourcePermissions(resource: String): List<String> = when (resource) {
@@ -1618,15 +1622,26 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
                 return true
             }
             override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
-                val supported = request.resources.filter { webResourcePermissions(it).isNotEmpty() }
-                if (supported.isEmpty()) { request.deny(); return }
+                val supported = runCatching { request.resources.filter { webResourcePermissions(it).isNotEmpty() } }
+                    .getOrDefault(emptyList())
+                if (supported.isEmpty()) { runCatching { request.deny() }; return }
                 val missing = supported.flatMap { webResourcePermissions(it) }
                     .distinct()
                     .filter { ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED }
-                if (missing.isEmpty()) { request.grant(supported.toTypedArray()); return }
-                if (pendingWebPermissionRequest != null) { request.deny(); return }
-                pendingWebPermissionRequest = request
-                webPermissionLauncher.launch(missing.toTypedArray())
+                runCatching {
+                    if (missing.isEmpty()) {
+                        // App 已有 RECORD_AUDIO：直接转授给网页（授权结果由 WebView 按站点记住）
+                        request.grant(supported.toTypedArray())
+                    } else if (pendingWebPermissionRequest == null && !isFinishing && !isDestroyed) {
+                        pendingWebPermissionRequest = request
+                        webPermissionLauncher.launch(missing.toTypedArray())
+                    } else {
+                        request.deny()
+                    }
+                }.onFailure {
+                    pendingWebPermissionRequest = null
+                    runCatching { request.deny() }
+                }
             }
 
             override fun onShowFileChooser(
@@ -2074,6 +2089,9 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         HarnessAgent.stop()
         // Recovery mode intentionally returns before creating a WebView. Keep its
         // lifecycle safe: touching a lateinit WebView here would crash the recovery UI.
+        // 还挂着的 WebView 权限请求先拒掉，别等 WebView 销毁后回调把它带崩
+        runCatching { pendingWebPermissionRequest?.deny() }
+        pendingWebPermissionRequest = null
         if (::webView.isInitialized) {
             if (ShellBus.webView === webView) ShellBus.webView = null
             runCatching { CookieManager.getInstance().flush() }

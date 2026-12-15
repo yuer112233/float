@@ -56,6 +56,9 @@ export function IbCallScreen({ session, character, onEnd, initiator = "user" }: 
     const isIncoming = initiator === "character";
     const [phase, setPhase] = useState<Phase>(isIncoming ? "ringing" : "opening");
     const [showSettings, setShowSettings] = useState(false);
+    const [settingsTab, setSettingsTab] = useState<"tts" | "stt" | "call" | "perai">("tts");
+    /** 空 = 正常；"mic" = 麦克风打不开（引擎已降级打字模式）；"stt" = 没配识别接口 */
+    const [micIssue, setMicIssue] = useState<"" | "mic" | "stt">("");
     const phaseRef = useRef<Phase>(phase);
     phaseRef.current = phase;
 
@@ -207,6 +210,17 @@ export function IbCallScreen({ session, character, onEnd, initiator = "user" }: 
             const api = getIbCallApi();
             if (!api || !api.active()) {
                 finish();
+                return;
+            }
+            // 引擎会静默降级成打字模式：这里把原因变成一条看得见的提示，
+            // 免得用户以为在收音、其实是麦克风被系统/WebView 挡住了。
+            try {
+                const st = api.micState ? api.micState() : null;
+                if (!st || (!st.asrOff && st.hasStream)) setMicIssue("");
+                else if (!st.sttReady) setMicIssue("stt");
+                else setMicIssue("mic");
+            } catch {
+                /* ignore */
             }
         }, 350);
         return () => window.clearInterval(timer);
@@ -322,10 +336,47 @@ export function IbCallScreen({ session, character, onEnd, initiator = "user" }: 
                 </div>
             )}
 
+            {/* 麦克风不可用 / 没配识别接口：引擎只闪一条 toast，这里给常驻提示与修复入口 */}
+            {phase === "active" && micIssue && (
+                <div
+                    style={{
+                        position: "absolute", left: 12, right: 12, top: 10, zIndex: 150, pointerEvents: "auto",
+                        padding: "10px 12px", borderRadius: 12, color: "#fff", fontSize: 12, lineHeight: 1.6,
+                        background: "rgba(24,38,66,0.92)", boxShadow: "0 10px 30px rgba(0,0,0,0.3)",
+                        display: "flex", alignItems: "flex-start", gap: 10,
+                    }}
+                >
+                    <div style={{ flex: 1 }}>
+                        {micIssue === "mic" ? (
+                            <>
+                                <strong>麦克风没打开，现在是「打字模式」。</strong>
+                                <div style={{ opacity: 0.85 }}>
+                                    先到系统设置 → 应用 → 本 App → 权限，允许麦克风；若已允许仍不行，说明 WebView 记住了上次的拒绝，需要清除本 App 数据或重装 APK 后重新授权（清数据前先导出备份）。
+                                </div>
+                            </>
+                        ) : (
+                            <>
+                                <strong>还没配语音识别接口，现在是「打字模式」。</strong>
+                                <div style={{ opacity: 0.85 }}>点左上角齿轮 →「听写」，填好 Endpoint / API Key / 模型后重拨一通电话。</div>
+                            </>
+                        )}
+                    </div>
+                    <button
+                        type="button"
+                        className="ui-btn"
+                        style={{ flexShrink: 0, padding: "4px 10px", fontSize: 12 }}
+                        onClick={() => { setSettingsTab(micIssue === "mic" ? "call" : "stt"); setShowSettings(true); }}
+                    >
+                        去设置
+                    </button>
+                </div>
+            )}
+
             {showSettings && (
                 <IbCallSettingsPanel
                     characterId={character.id}
                     characterName={character.name}
+                    initialTab={settingsTab}
                     onClose={() => setShowSettings(false)}
                 />
             )}

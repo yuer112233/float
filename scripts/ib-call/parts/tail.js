@@ -9,6 +9,7 @@ window.__ibCallApi = {
   test: function (cfg) { return IBCALL.test(cfg); },
   active: function () { return IBCALL.active(); },
   vid: function () { return IBCALL.vid(); },
+  micState: function () { return IBCALL.micState ? IBCALL.micState() : null; },
   _onDelta: function (c, t, spk) { return IBCALL._onDelta(c, t, spk); },
   _onAiMsg: function (c, am, spk) { return IBCALL._onAiMsg(c, am, spk); },
   _onTurnEnd: function (c) { return IBCALL._onTurnEnd(c); },

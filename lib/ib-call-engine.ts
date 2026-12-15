@@ -83,6 +83,8 @@ export type IbCallEngineApi = {
     test(cfg?: Partial<IbCallSettings>): Promise<void> | void;
     active(): boolean;
     vid(): boolean;
+    /** 引擎内部麦克风状态（麦克风打不开 / 识别接口未配 时给出可见提示用） */
+    micState(): { asrOff: boolean; hasStream: boolean; sttReady: boolean; fail: string } | null;
     _onDelta(c: IbCallCfg, t: string, spk?: unknown): void;
     _onAiMsg(c: IbCallCfg, am: { id?: string; content?: string }, spk?: unknown): void;
     _onTurnEnd(c: IbCallCfg): void;
@@ -314,6 +316,79 @@ export function loadIbCallEngine(): Promise<IbCallEngineApi | null> {
         }
     });
     return engineLoading;
+}
+
+/* ── 麦克风自检 ───────────────────────────────────────────────────────────────
+ * 手机端（尤其 Android WebView 壳）里 getUserMedia 可能被三层东西挡住：
+ *   ① 非安全上下文（http 明文站点）→ navigator.mediaDevices 直接不存在；
+ *   ② App 的 RECORD_AUDIO 系统权限 → onPermissionRequest 里转授给网页；
+ *   ③ WebView 记住了本站点「拒绝」→ 之后连弹窗都不再弹，只能清 App 数据/重装。
+ * 这里把三层分开探测，失败时给出能直接照做的中文指引。探测拿到的轨道会立刻停掉，
+ * 不会抢占通话引擎的麦克风。
+ * ───────────────────────────────────────────────────────────────────────── */
+export type IbMicProbe = {
+    secure: boolean;
+    hasMediaDevices: boolean;
+    permission: "granted" | "denied" | "prompt" | "unknown";
+    ok: boolean;
+    error: string;
+    hint: string;
+};
+
+/** 只查权限状态，不占用麦克风（通话屏打开前用） */
+export async function queryIbMicPermission(): Promise<IbMicProbe["permission"]> {
+    if (typeof navigator === "undefined") return "unknown";
+    try {
+        const perms = (navigator as Navigator & { permissions?: Permissions }).permissions;
+        if (!perms?.query) return "unknown";
+        const status = await perms.query({ name: "microphone" } as unknown as PermissionDescriptor);
+        return status.state === "granted" || status.state === "denied" || status.state === "prompt" ? status.state : "unknown";
+    } catch {
+        return "unknown";
+    }
+}
+
+export async function probeIbCallMicrophone(): Promise<IbMicProbe> {
+    const secure = typeof window !== "undefined" && window.isSecureContext === true;
+    const hasMediaDevices = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
+    const permission = await queryIbMicPermission();
+    let ok = false;
+    let error = "";
+    if (!hasMediaDevices) {
+        error = secure ? "此环境不提供 navigator.mediaDevices.getUserMedia" : "非 HTTPS 环境浏览器禁用麦克风";
+    } else {
+        let stream: MediaStream | null = null;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            });
+            ok = true;
+        } catch (err) {
+            const name = err instanceof DOMException ? err.name : "";
+            const msg = err instanceof Error ? err.message : String(err);
+            error = name ? `${name}：${msg}` : msg;
+        } finally {
+            try { stream?.getTracks().forEach(t => t.stop()); } catch { /* ignore */ }
+        }
+    }
+
+    let hint: string;
+    if (ok) {
+        hint = "麦克风可用。若通话里仍没有反应，去「听写」页确认识别接口的 Endpoint / Key / 模型已填好。";
+    } else if (!secure) {
+        hint = "当前页面不是 HTTPS 安全上下文，浏览器/WebView 会直接禁用麦克风。把站点换成 https（或只在 localhost / 127.0.0.1 调试），再重新打开。";
+    } else if (!hasMediaDevices) {
+        hint = "WebView 不提供 getUserMedia。请在应用商店把「Android System WebView」和 Chrome 更到新版后重启手机；确认站点是 https。";
+    } else if (/NotAllowedError|PermissionDeniedError|SecurityError/i.test(error)) {
+        hint = "麦克风权限被拒绝。①系统设置 → 应用 → 本 App → 权限 → 麦克风 → 允许；②若已经是允许但仍失败，说明 WebView 把本站点记成了「拒绝」，需在系统设置里清除本 App 的「存储/数据」（或卸载重装 APK），之后重新授权。清除数据会带走本地聊天记录，请先在小手机里导出备份。";
+    } else if (/NotFoundError|DevicesNotFoundError|OverconstrainedError/i.test(error)) {
+        hint = "没有检测到可用的麦克风设备：检查是否被耳机/蓝牙占用，或系统录音权限是否正常。";
+    } else if (/NotReadableError|TrackStartError|AbortError/i.test(error)) {
+        hint = "麦克风被别的应用占用或启动失败：关掉录音机、语音助手、其他通话/直播 App，再重试。";
+    } else {
+        hint = "打开麦克风失败。可尝试重启 App、更新 Android System WebView，或清除本 App 数据后重新授权（记得先导出备份）。";
+    }
+    return { secure, hasMediaDevices, permission, ok, error, hint };
 }
 
 /* ── IB 语气标记（【语气：X】/【笑】/【声：…】）清洗：只给合成端，气泡与历史里不显示 ── */

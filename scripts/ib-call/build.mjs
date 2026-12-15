@@ -94,6 +94,33 @@ engine = mustReplace(
   "hint: stt failed"
 );
 
+/* 1f. 暴露麦克风状态：让 float 通话屏能区分「识别接口没配」与「麦克风打不开」，
+      后者要给用户可见的恢复指引，而不是只闪一条 toast 后静默转打字模式。 */
+engine = mustReplace(
+  engine,
+  "const IBCALL=(function(){",
+  "const IBCALL=(function(){\nvar _ibcMicFail='';",
+  "mic diag: declare"
+);
+engine = mustReplace(
+  engine,
+  "if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){asrOff=true;toast(",
+  "if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){asrOff=true;_ibcMicFail=window.isSecureContext?'no-media-devices':'insecure-context';toast(",
+  "mic diag: no mediaDevices"
+);
+engine = mustReplace(
+  engine,
+  "catch(err){stream=null;asrOff=true;toast('麦克风不可用（'",
+  "catch(err){stream=null;asrOff=true;_ibcMicFail=String((err&&err.name)||err||'getUserMedia-failed');toast('麦克风不可用（'",
+  "mic diag: getUserMedia error"
+);
+engine = mustReplace(
+  engine,
+  "  _onDelta:onDelta,_onAiMsg:onAiMsg,_onTurnEnd:onTurnEnd};",
+  "  _onDelta:onDelta,_onAiMsg:onAiMsg,_onTurnEnd:onTurnEnd,\n  micState:function(){return{asrOff:!!asrOff,hasStream:!!stream,sttReady:vtReady(),fail:_ibcMicFail}}};",
+  "mic diag: expose state"
+);
+
 /* ── 2. 拼接顺序 ─────────────────────────────────────────────────────────── */
 const chunks = [
   { name: "banner", code: `/* ══════════════════════════════════════════════════════════════════════════

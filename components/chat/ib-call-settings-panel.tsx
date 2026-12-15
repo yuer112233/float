@@ -6,10 +6,10 @@
 // 引擎的 prelude 读同一份 key；每次修改即保存并刷新引擎缓存（saveIbCallSettings）。
 
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { Play, X } from "lucide-react";
+import { Mic, Play, X } from "lucide-react";
 
 import { Input, Toggle } from "@/components/ui/form";
-import { getIbCallApi, isIbCallPerApiEnabled, loadIbCallSettings, loadIbSttSettings, saveIbCallSettings, saveIbSttSettings, type IbCallLang, type IbCallPerApi, type IbCallProvider, type IbCallSettings, type IbCallSttSettings, type IbCallTtsMode } from "@/lib/ib-call-engine";
+import { getIbCallApi, isIbCallPerApiEnabled, loadIbCallSettings, loadIbSttSettings, probeIbCallMicrophone, saveIbCallSettings, saveIbSttSettings, type IbCallLang, type IbCallPerApi, type IbCallProvider, type IbCallSettings, type IbCallSttSettings, type IbCallTtsMode, type IbMicProbe } from "@/lib/ib-call-engine";
 
 type TabKey = "tts" | "stt" | "call" | "perai";
 
@@ -213,12 +213,14 @@ function TtsFields({ value, onChange, voices }: { value: TtsValue; onChange: (pa
     );
 }
 
-export function IbCallSettingsPanel({ characterId, characterName, onClose }: { characterId?: string; characterName?: string; onClose: () => void }) {
+export function IbCallSettingsPanel({ characterId, characterName, onClose, initialTab = "tts" }: { characterId?: string; characterName?: string; onClose: () => void; initialTab?: TabKey }) {
     const [settings, setSettings] = useState<IbCallSettings>(() => loadIbCallSettings());
     const [stt, setStt] = useState<IbCallSttSettings>(() => loadIbSttSettings());
     const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
-    const [tab, setTab] = useState<TabKey>("tts");
+    const [tab, setTab] = useState<TabKey>(initialTab);
     const [notice, setNotice] = useState("");
+    const [micProbe, setMicProbe] = useState<IbMicProbe | null>(null);
+    const [micBusy, setMicBusy] = useState(false);
 
     useEffect(() => {
         const load = () => {
@@ -270,6 +272,25 @@ export function IbCallSettingsPanel({ characterId, characterName, onClose }: { c
             void api.test(eff);
         } catch (err) {
             setNotice("试听失败：" + (err instanceof Error ? err.message : String(err)));
+        }
+    };
+
+    const handleMicProbe = async () => {
+        if (micBusy) return;
+        setMicBusy(true);
+        setMicProbe(null);
+        try {
+            setMicProbe(await probeIbCallMicrophone());
+        } catch (err) {
+            setMicProbe({
+                secure: typeof window !== "undefined" && window.isSecureContext === true,
+                hasMediaDevices: typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia,
+                permission: "unknown", ok: false,
+                error: err instanceof Error ? err.message : String(err),
+                hint: "自检过程出错，可重启 App 后再试；若一直失败，清除本 App 数据（先导出备份）后重新授权麦克风。",
+            });
+        } finally {
+            setMicBusy(false);
         }
     };
 
@@ -383,6 +404,27 @@ export function IbCallSettingsPanel({ characterId, characterName, onClose }: { c
 
                     {tab === "call" && (
                         <div className="flex flex-col gap-3">
+                            <div className="flex flex-col gap-2" style={{ padding: "10px 12px", borderRadius: 12, background: "rgba(120,140,170,0.10)", border: "1px solid rgba(120,140,170,0.22)" }}>
+                                <div className="flex items-center justify-between">
+                                    <span className="ts-14 font-medium">麦克风自检</span>
+                                    <button type="button" className="ui-btn" onClick={() => void handleMicProbe()} disabled={micBusy}>
+                                        <Mic size={14} /> {micBusy ? "检测中…" : "检测麦克风"}
+                                    </button>
+                                </div>
+                                {micProbe ? (
+                                    <div className="flex flex-col gap-1" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
+                                        <span>安全上下文(HTTPS)：{micProbe.secure ? "✓ 是" : "✗ 否"}　·　getUserMedia：{micProbe.hasMediaDevices ? "✓ 可用" : "✗ 不可用"}　·　权限：{micProbe.permission}</span>
+                                        <span style={{ color: micProbe.ok ? "#16a34a" : "#dc2626", fontWeight: 600 }}>
+                                            {micProbe.ok ? "✓ 麦克风已能打开（探测后已立即释放）" : `✗ 打不开麦克风${micProbe.error ? `：${micProbe.error}` : ""}`}
+                                        </span>
+                                        <span className="menu-desc" style={{ fontSize: 11.5, lineHeight: 1.6 }}>{micProbe.hint}</span>
+                                    </div>
+                                ) : (
+                                    <span className="menu-desc" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
+                                        安卓壳里首次拨号会弹系统的「录制音频」授权框，点「仅在使用时允许」即可。若当时闪退或点了拒绝，WebView 可能把本站点记成永久拒绝，之后不再弹窗——这时要在系统设置里清除本 App 数据（或重装 APK）才能重新授权，清数据前记得先导出备份。
+                                    </span>
+                                )}
+                            </div>
                             <SwitchRow
                                 label="语音打断"
                                 hint="TA 说话时你直接开口（约 0.4 秒）就能打断，并作废还没说完的回复。"
