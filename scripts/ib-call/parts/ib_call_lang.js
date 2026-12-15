@@ -1,0 +1,2 @@
+const _CALL_LANG_NAMES={en:'英语',ja:'日语',ko:'韩语'};const _CALL_LANG_EX={en:'It is a bit cold today.',ja:'今日はちょっと寒いね。',ko:'오늘은 좀 춥네.'};
+function _callLangClause(l){var n=_CALL_LANG_NAMES[l]||'';return '\n【通话外语模式】本次通话开启了'+n+'朗读：通话中你的每一句话先用中文写出（用作屏幕字幕），随后紧跟同一句的'+n+'版本、整句包在 <ibsay> 与 </ibsay> 之间，例：今天有点冷。<ibsay>'+(_CALL_LANG_EX[l]||'It is a bit cold today.')+'</ibsay>。屏幕只显示中文，<ibsay> 里的'+n+'会被读出来；除这个标签外不要用任何其它标记，也不要单独解释翻译。非通话消息不使用此格式。'}/* v138-c：③外语朗读子句 */

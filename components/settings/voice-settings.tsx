@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useContext } from "react";
+import { createPortal } from "react-dom";
 import { Plus, Play, Pause, AlertCircle, RefreshCw, FileEdit, Trash2, X, Check, Upload, List, PenLine } from "lucide-react";
+import { IbCallSettingsPanel } from "@/components/chat/ib-call-settings-panel";
 import { SettingsContext } from "../phone-settings-app";
 import type { VoiceApiConfig } from "@/lib/settings-types";
 import { loadVoiceConfigs, saveVoiceConfigs } from "@/lib/settings-storage";
@@ -346,6 +348,7 @@ export function VoiceSettings() {
     const [manualModelIds, setManualModelIds] = useState<Record<string, boolean>>({});
     const [manualVoiceIds, setManualVoiceIds] = useState<Record<string, boolean>>({});
     const [isLoaded, setIsLoaded] = useState(false);
+    const [showIbCallSettings, setShowIbCallSettings] = useState(false);
     const audioRef = useRef<HTMLAudioElement | null>(null);
 
     // Fetching states for Voices
@@ -686,6 +689,28 @@ export function VoiceSettings() {
         <div className="flex flex-col gap-6">
             <div className="flex items-center">
                 <h2 className="m-0 mx-2 ts-28 font-bold italic leading-none text-black">Voice API</h2>
+            </div>
+
+            {/* IB 语音通话（单聊语音通话引擎：识别 / 朗读 / 打断 / 语气 / 心跳） */}
+            <div
+                className="ui-config-card min-w-0 cursor-pointer"
+                style={{ padding: "12px 14px", flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}
+                role="button"
+                tabIndex={0}
+                aria-label="打开 IB 语音通话设置"
+                onClick={() => setShowIbCallSettings(true)}
+                onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setShowIbCallSettings(true);
+                    }
+                }}
+            >
+                <div className="min-w-0 flex flex-col gap-1">
+                    <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] font-bold leading-tight text-[var(--c-text-title)]">IB 语音通话</span>
+                    <span className="menu-desc truncate">单聊语音通话：识别 / 朗读 / 语音打断 / 语气 / 心跳</span>
+                </div>
+                <span className="ui-link-btn" aria-hidden="true"><PenLine size={18} /></span>
             </div>
 
             {configs.length === 0 ? (
@@ -1206,6 +1231,12 @@ export function VoiceSettings() {
                     onCancel={() => setConfirmDeleteId(null)}
                 />
             )}
+
+            {/* IB 语音通话设置：portal 进手机壳（面板是 absolute 铺满宿主） */}
+            {showIbCallSettings && (() => {
+                const shell = document.querySelector(".phone-shell");
+                return shell ? createPortal(<IbCallSettingsPanel onClose={() => setShowIbCallSettings(false)} />, shell) : null;
+            })()}
         </div>
     );
 }

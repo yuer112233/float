@@ -171,6 +171,12 @@ export type ChatMessage = {
      */
     origin?: "chat" | "reading_discuss" | "custom_app" | "custom_app_background" | "story_floating_phone" | "call";
     /**
+     * 语音通话轮（origin === "call" 且内容以「[语音通话] 」/「[视频通话] 」开头）的本机声学语气摘要
+     * （由 IB 通话引擎的声学分析产出，形如「情绪倾向：开心；语速偏快；…」）。
+     * 只随请求副本送进提示词（改写为「[语音通话｜声学语气参考: …]」），气泡与库中原文不带。
+     */
+    callTone?: string;
+    /**
      * 更细的来源标记：只用于提示词/记忆/UI 追溯，不参与通话折叠判定。
      * 旧消息没有该字段时按 origin/session 推断。
      */

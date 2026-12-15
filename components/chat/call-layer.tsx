@@ -23,7 +23,7 @@ import {
     subscribeActiveCall,
 } from "@/lib/call-session-store";
 import { GroupCallScreen } from "./group-call-screen";
-import { VoiceCallScreen } from "./voice-call-screen";
+import { IbCallScreen } from "./ib-call-screen";
 import { VideoCallScreen } from "./video-call-screen";
 
 /**
@@ -90,7 +90,8 @@ export function CallLayer() {
         onEnd: endCall,
     };
 
+    // 单聊语音通话走 IB 通话引擎（IB 的采集/VAD/打断/逐句朗读/声学语气）；视频通话保持原实现。
     return call.kind === "voice"
-        ? <VoiceCallScreen {...sharedProps} />
+        ? <IbCallScreen {...sharedProps} />
         : <VideoCallScreen {...sharedProps} />;
 }
