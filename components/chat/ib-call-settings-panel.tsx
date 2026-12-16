@@ -9,7 +9,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Mic, Play, X } from "lucide-react";
 
 import { Input, Toggle } from "@/components/ui/form";
-import { getIbCallApi, isIbCallPerApiEnabled, loadIbCallSettings, loadIbSttSettings, probeIbCallMicrophone, saveIbCallSettings, saveIbSttSettings, type IbCallLang, type IbCallPerApi, type IbCallProvider, type IbCallSettings, type IbCallSttSettings, type IbCallTtsMode, type IbMicProbe } from "@/lib/ib-call-engine";
+import { getIbCallApi, isIbCallPerApiEnabled, loadIbCallSettings, loadIbSttSettings, probeIbCallMicrophone, resolveIbSttPostUrl, saveIbCallSettings, saveIbSttSettings, testIbSttConnection, type IbCallLang, type IbCallPerApi, type IbCallProvider, type IbCallSettings, type IbCallSttSettings, type IbCallTtsMode, type IbMicProbe, type IbSttTestResult } from "@/lib/ib-call-engine";
 
 type TabKey = "tts" | "stt" | "call" | "perai";
 
@@ -45,6 +45,13 @@ const STT_MODEL_PRESETS = [
     { value: "qwen-audio-asr", label: "qwen-audio-asr（百炼原生）" },
     { value: "qwen3-asr-flash", label: "qwen3-asr-flash（百炼 chat 音频）" },
     { value: "qwen3-omni-flash", label: "qwen3-omni-flash（带情绪/声音）" },
+];
+
+/** 听写服务商一键预设：点一下同时填好 Endpoint 与模型，只需再填该家的 API Key */
+const STT_PROVIDER_PRESETS: { label: string; endpoint: string; model: string }[] = [
+    { label: "硅基流动 SiliconFlow", endpoint: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall" },
+    { label: "阿里百炼 · Qwen3-ASR", endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3-asr-flash" },
+    { label: "OpenAI 官方", endpoint: "https://api.openai.com/v1", model: "gpt-4o-mini-transcribe" },
 ];
 
 type TtsValue = {
@@ -221,6 +228,8 @@ export function IbCallSettingsPanel({ characterId, characterName, onClose, initi
     const [notice, setNotice] = useState("");
     const [micProbe, setMicProbe] = useState<IbMicProbe | null>(null);
     const [micBusy, setMicBusy] = useState(false);
+    const [sttTest, setSttTest] = useState<IbSttTestResult | null>(null);
+    const [sttTesting, setSttTesting] = useState(false);
 
     useEffect(() => {
         const load = () => {
@@ -294,6 +303,22 @@ export function IbCallSettingsPanel({ characterId, characterName, onClose, initi
         }
     };
 
+    /** 实时显示按当前填写会真正 POST 到的地址；地址不是 http(s) 或指向本站时给出红字原因 */
+    const sttResolved = resolveIbSttPostUrl(stt.endpoint, stt.model);
+
+    const handleSttTest = async () => {
+        if (sttTesting) return;
+        setSttTesting(true);
+        setSttTest(null);
+        try {
+            setSttTest(await testIbSttConnection(stt));
+        } catch (err) {
+            setSttTest({ ok: false, url: sttResolved.url, detail: "测试出错：" + (err instanceof Error ? err.message : String(err)) });
+        } finally {
+            setSttTesting(false);
+        }
+    };
+
     const tabs: { key: TabKey; label: string }[] = [
         { key: "tts", label: "朗读" },
         { key: "stt", label: "听写" },
@@ -363,8 +388,31 @@ export function IbCallSettingsPanel({ characterId, characterName, onClose, initi
 
                     {tab === "stt" && (
                         <div className="flex flex-col gap-3">
-                            <Field label="接口地址（Endpoint）" hint="OpenAI 兼容 /audio/transcriptions；百炼模型会自动切到对应接口。留空默认 OpenAI。">
-                                <Input type="text" value={stt.endpoint} onChange={e => patchStt({ endpoint: e.target.value })} placeholder="https://api.openai.com/v1" />
+                            <div className="flex flex-col gap-1.5">
+                                <span className="menu-desc ml-1">快速选用服务商（只填 Endpoint 与模型，还差一个该家的 API Key）</span>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {STT_PROVIDER_PRESETS.map(p => {
+                                        const active = stt.endpoint.trim().replace(/\/+$/, "") === p.endpoint && stt.model.trim() === p.model;
+                                        return (
+                                            <button
+                                                key={p.label}
+                                                type="button"
+                                                onClick={() => { patchStt({ endpoint: p.endpoint, model: p.model }); setSttTest(null); }}
+                                                className="px-2.5 py-1 rounded-full text-[11.5px]"
+                                                style={{
+                                                    border: "1px solid rgba(120,140,170,0.3)",
+                                                    background: active ? "rgba(111,147,194,0.22)" : "transparent",
+                                                    color: "inherit",
+                                                }}
+                                            >
+                                                {p.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                            <Field label="接口地址（Endpoint）" hint="填服务商 API 的根地址（https:// 开头），不是这个手机应用的网址。OpenAI 兼容走 /audio/transcriptions；百炼千问模型会自动切到对应接口。留空默认 OpenAI。">
+                                <Input type="text" value={stt.endpoint} onChange={e => { patchStt({ endpoint: e.target.value }); setSttTest(null); }} placeholder="https://api.openai.com/v1" />
                             </Field>
                             <Field label="API Key">
                                 <Input type="password" value={stt.apiKey} onChange={e => patchStt({ apiKey: e.target.value })} placeholder="语音转写密钥（sk-…）" />
@@ -388,6 +436,28 @@ export function IbCallSettingsPanel({ characterId, characterName, onClose, initi
                                         {p.label}
                                     </button>
                                 ))}
+                            </div>
+                            <div
+                                className="flex flex-col gap-1.5"
+                                style={{ padding: "10px 12px", borderRadius: 12, background: "rgba(120,140,170,0.10)", border: "1px solid rgba(120,140,170,0.22)" }}
+                            >
+                                <span className="ts-13 font-medium">实际请求地址（通话里识别就发到这里）</span>
+                                <code style={{ fontSize: 11.5, lineHeight: 1.55, wordBreak: "break-all", opacity: sttResolved.ok ? 0.9 : 0.55 }}>
+                                    {sttResolved.ok ? `POST ${sttResolved.url}` : "（地址无效，不会发起请求）"}
+                                </code>
+                                {!sttResolved.ok && sttResolved.error ? (
+                                    <span style={{ fontSize: 11.5, lineHeight: 1.55, color: "#dc2626", fontWeight: 600 }}>{sttResolved.error}</span>
+                                ) : null}
+                                <div className="flex items-center gap-2 mt-1">
+                                    <button type="button" className="ui-btn" onClick={() => void handleSttTest()} disabled={sttTesting}>
+                                        <Mic size={14} /> {sttTesting ? "录音测试中（约 4 秒，请说句话）…" : "测试识别（录 4 秒）"}
+                                    </button>
+                                </div>
+                                {sttTest ? (
+                                    <span style={{ fontSize: 11.5, lineHeight: 1.6, color: sttTest.ok ? "#16a34a" : "#dc2626", fontWeight: 600, wordBreak: "break-word" }}>
+                                        {sttTest.ok ? "✓ " : "✗ "}{sttTest.detail}
+                                    </span>
+                                ) : null}
                             </div>
                             <SwitchRow
                                 label="语气声音与情绪（富转写）"

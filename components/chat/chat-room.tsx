@@ -48,7 +48,7 @@ import { ChatSettingsPanel } from "./chat-settings-panel";
 // 通话界面不再由聊天室渲染：已提升到 desktop-shell 的 CallLayer，
 // 这样切会话、回桌面、开别的 App 都不会中断通话。聊天室只负责「发起」；
 // 挂断后的界面刷新由 chat-call-ended 事件回调，角色回应由全局层统一触发。
-import { startCall } from "@/lib/call-session-store";
+import { shouldIgnoreAutoCall, startCall } from "@/lib/call-session-store";
 import { TransferTargetModal } from "./transfer-target-modal";
 import { GiftPickerModal } from "./gift-picker-modal";
 import { ConfirmDialog } from "@/components/ui/modal";
@@ -2429,6 +2429,11 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
             if (detail?.sessionId === session.id) {
                 // Only handle call if this ChatRoom is currently visible
                 if (!isChatRoomElementVisible(wrapperRef.current)) return;
+                // 正在通话 / 刚挂断的抑制窗口内：忽略角色自动来电，避免反复弹通话页
+                if (shouldIgnoreAutoCall()) {
+                    window.dispatchEvent(new CustomEvent("incoming-call-dismiss"));
+                    return;
+                }
                 startCall({
                     sessionId: session.id,
                     // 群聊通话没有单一角色，交由 CallLayer 按会话成员渲染
@@ -3460,6 +3465,9 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
     // Helper: handle AI-triggered call from splitAndSaveAIMessages result
     const handleCallTrigger = (triggerCall?: "voice" | "video") => {
         if (!triggerCall) return;
+        // 已在通话中或刚挂断：模型可能照着历史里的「[我向…发起了语音通话]」再输出通话标记，
+        // 若照单全收会立刻把当前通话顶掉 / 挂断后无限回拨。用户手动点通话按钮不受影响。
+        if (shouldIgnoreAutoCall()) return;
         startCall({
             sessionId: session.id,
             characterId: session.isGroup ? "" : (resolveSessionCharacterId(session) || ""),

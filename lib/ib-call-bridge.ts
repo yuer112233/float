@@ -146,7 +146,7 @@ function isElevenV3OrV4(eff: IbCallSettings & Record<string, unknown>): boolean 
 /** 通话回合的一次性系统提示：IB 的【语音通话】说明 + 外语模式 + 语气标记要求 */
 function buildCallSystemNote(api: IbCallEngineApi, eff: IbCallSettings & Record<string, unknown>, toneOn: boolean): string {
     let note = api.callInstrBlock();
-    note += "\n本次是实时语音通话：你的回复会被逐句朗读给对方，只输出你要说出口的话；除语气标记【语气：X】外，不要输出状态栏、内心独白、气泡、表情包、引用、代码块或其它任何方括号/尖括号格式标记。";
+    note += "\n本次是实时语音通话：你的回复会被逐句朗读给对方，只输出你要说出口的话；除语气标记【语气：X】外，不要输出状态栏、内心独白、气泡、表情包、引用、代码块或其它任何方括号/尖括号格式标记。尤其不要输出「[我向…发起了语音通话]」「[我向…发起了视频通话]」「[语音条…]」这类标记——那会被界面当成发起新通话或发送语音条，打断当前通话。";
     const lang = String(eff.lang || "");
     if (lang && (lang === "en" || lang === "ja" || lang === "ko")) {
         try {

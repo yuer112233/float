@@ -35,6 +35,18 @@ export type ActiveCall = {
 let activeCall: ActiveCall | null = null;
 const listeners = new Set<() => void>();
 
+/**
+ * 2026-12-17：自动来电抑制窗口。
+ *
+ * 通话（IB 或旧版）挂断后会触发一次「角色回应」，模型有时会在回复里输出
+ * `[我向…发起了语音通话]` 之类的通话标记（历史里还留着「[我向X发起了语音通话]」的留痕，
+ * 模型很容易照着学）。结果就是刚挂断又弹来电 → 接听 → 再挂断 → 再弹……用户看到的就是
+ * 「通话界面反复跳回 / 闪退」。挂断后 AUTO_CALL_SUPPRESS_MS 毫秒内、以及任何通话进行中，
+ * 都不再接受角色自动发起的来电；用户手动拨号不受影响。
+ */
+export const AUTO_CALL_SUPPRESS_MS = 90_000;
+let lastEndedAt = 0;
+
 function emit(): void {
     for (const listener of [...listeners]) {
         try { listener(); } catch { /* 单个订阅者出错不影响其余 */ }
@@ -102,6 +114,7 @@ export function endCall(): void {
     const ended = activeCall;
     if (!ended) return;
     activeCall = null;
+    lastEndedAt = Date.now();
     emit();
     if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("chat-call-ended", {
@@ -118,4 +131,12 @@ export function hasActiveCall(): boolean {
 /** 指定会话是否正在通话——聊天室据此避免重复发起。 */
 export function isCallActiveForSession(sessionId: string): boolean {
     return activeCall?.sessionId === sessionId;
+}
+
+/**
+ * 角色自动来电（AI 回复里解析出通话标记 / ai-call-trigger 事件）此刻是否应被忽略：
+ * 已经在通话中，或刚挂断还在抑制窗口内。用户手动拨号、点「接听/拒绝」不经过这里。
+ */
+export function shouldIgnoreAutoCall(): boolean {
+    return activeCall !== null || Date.now() - lastEndedAt < AUTO_CALL_SUPPRESS_MS;
 }

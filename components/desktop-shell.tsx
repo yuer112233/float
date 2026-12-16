@@ -2,6 +2,7 @@
 
 import { Component, memo, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 
+import { shouldIgnoreAutoCall } from "@/lib/call-session-store";
 import { updateStatusBarTone } from "@/lib/bg-tone";
 import { loadDeviceCompatibilitySettings } from "@/lib/device-compatibility";
 import { startDiaryEntryTimerService, stopDiaryEntryTimerService } from "@/lib/diary-entry-timer-service";
@@ -2251,6 +2252,9 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       const detail = (e as CustomEvent).detail;
       if (!detail?.sessionId || !detail?.type) return;
       if (detail.__fromBar) return;
+      // 正在通话 / 刚挂断的抑制窗口内：忽略角色自动来电（模型照着历史里的「[我向…发起了语音通话]」
+      // 输出通话标记 → 刚挂断又弹来电 → 接听 → 又挂断的死循环）。用户从横幅/通知手动接听带 __fromBar，不受影响。
+      if (shouldIgnoreAutoCall()) return;
       const sessions = loadChatSessions();
       const session = sessions.find(s => s.id === detail.sessionId);
       if (!session) return;

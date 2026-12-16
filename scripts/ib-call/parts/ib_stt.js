@@ -1,5 +1,17 @@
+function _vtNormBase(ep,def){
+  /* 2026-12-17：没写协议头的地址是「相对地址」，fetch 会把它拼到网页站点自己身上，
+     换来 Next.js 的 404「Server action not found.」——看着像接口挂了，其实请求根本没发到服务商。
+     这里：带域名形状的补全 https://；明显不是网址的（/ 开头、含空格等）直接报错，不发请求。 */
+  let raw=String(ep==null?'':ep).trim().replace(/／/g,'/');
+  if(!raw)return String(def||'').trim().replace(/\/+$/,'');
+  if(!/^https?:\/\//i.test(raw)){
+    if(/^[a-z0-9-]+(\.[a-z0-9-]+)+(?::\d+)?(\/|$)/i.test(raw))raw='https://'+raw;
+    else throw new Error('接口地址要填完整网址如 https://api.siliconflow.cn/v1');
+  }
+  return raw.replace(/\/+$/,'');
+}
 function vtUrl(ep){
-  let u=(ep||'https://api.openai.com/v1').trim().replace(/\/+$/,'');
+  let u=_vtNormBase(ep,'https://api.openai.com/v1');
   if(!/\/audio\/transcriptions$/.test(u)){
     if(!/\/v\d+$/.test(u))u+='/v1';
     u+='/audio/transcriptions';
@@ -11,7 +23,7 @@ function _vtChatAudioM(vt){return /^qwen[\w.-]*(asr|omni)/i.test(String((vt&&vt.
 function _vtB64M(blob){return new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(',')[1]||'');fr.onerror=rej;fr.readAsDataURL(blob)})}
 async function _vtViaChatM(vt,blob,mime,ext,rich){
   const b64=await _vtB64M(blob);
-  let base=String(vt.endpoint||'https://dashscope.aliyuncs.com/compatible-mode/v1').trim().replace(/\/+$/,'').replace(/\/audio\/transcriptions$/,'').replace(/\/chat\/completions$/,'');if(!/\/v\d+$/.test(base))base+='/v1';
+  let base=_vtNormBase(vt.endpoint,'https://dashscope.aliyuncs.com/compatible-mode/v1').replace(/\/audio\/transcriptions$/,'').replace(/\/chat\/completions$/,'');if(!/\/v\d+$/.test(base))base+='/v1';
   const omni=/omni/i.test(String(vt.model||''));/* v330-p：Omni 在 compatible-mode 只许流式，且要一句指令才只做转写 */
   const parts=[{type:'input_audio',input_audio:{data:'data:'+String(mime||'audio/webm').split(';')[0]+';base64,'+b64,format:ext}}];
   if(omni)parts.push({type:'text',text:rich?_VT_RICH_PROMPT_M:'把这段语音逐字转写成文字。只输出转写结果，不回答、不翻译、不加任何说明。'});/* v351-p：开着「语气声音与情绪」时让 Omni 顺带写一行【声音】【情绪】 */
@@ -71,7 +83,12 @@ async function vtTranscribeX(blob,mime){
       const res=await fetch(vtUrl(vt.endpoint),{method:'POST',headers:{'Authorization':'Bearer '+vt.apiKey},body:fd,signal:ac.signal});
       clearTimeout(tmr);
       const t=await res.text();
-      if(!res.ok)throw new Error('HTTP '+res.status+'：'+t.slice(0,120));
+      if(!res.ok){
+        let host='';try{host=new URL(vtUrl(vt.endpoint)).host}catch(e){}
+        const flat=String(t).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
+        if(/Server action not found|This page could not be found/i.test(flat))throw new Error('HTTP '+res.status+(host?' @'+host:'')+'：接口地址填成了网页，请改填服务商 API 地址');
+        throw new Error('HTTP '+res.status+(host?' @'+host:'')+'：'+flat.slice(0,80));
+      }
       try{const j=JSON.parse(t);raw=j.text||(j.data&&j.data.text)||''}catch(e){raw=t.trim()}
     }catch(err){clearTimeout(tmr);throw err}
   }
