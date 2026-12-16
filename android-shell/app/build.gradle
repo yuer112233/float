@@ -6,7 +6,12 @@ plugins {
 // 签名：CI 里通过环境变量注入 keystore（见 android-shell/README.md）；
 // 没有配置时 release 构建产出未签名 APK，debug 构建始终可直接安装测试。
 def ksFile = System.getenv("SHELL_KEYSTORE_FILE")
-def siteUrl = (System.getenv("SHELL_SITE_URL") ?: "https://example.invalid").replaceAll('/+$', '')
+// 站点地址优先级：环境变量 SHELL_SITE_URL（CI 的 workflow_dispatch 输入或仓库变量）
+// → android-shell/gradle.properties 里的 floatshell.siteUrl（写死进仓库，push 自动构建也能出包）
+// → 未配置时落 example.invalid。2026-12-17：未配置时打出来的包会直接 ERR_CONNECTION_CLOSED，
+//   所以 CI 加了硬门禁；本地构建若走 gradle.properties 则不受影响。
+def siteUrlRaw = System.getenv("SHELL_SITE_URL") ?: (project.findProperty("floatshell.siteUrl") ?: "")
+def siteUrl = (siteUrlRaw.toString().trim() ? siteUrlRaw.toString().trim() : "https://example.invalid").replaceAll('/+$', '')
 
 android {
     namespace 'app.floatphone.shell'

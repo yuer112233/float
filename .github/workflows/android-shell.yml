@@ -30,6 +30,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 没注入站点地址时打出来的 APK 会指向 https://example.invalid，装到手机上就是
+      # ERR_CONNECTION_CLOSED /「网页没有加载成功」。与其发一个坏包，不如在这里直接失败。
+      - name: Require SHELL_SITE_URL
+        shell: bash
+        run: |
+          if [ -z "${SHELL_SITE_URL}" ]; then
+            echo "::error::没有配置站点地址，APK 会指向 example.invalid 打不开。三种改法任选其一：①手动 Run workflow 时在 site_url 填你的 https 站点地址；②Settings → Secrets and variables → Actions → Variables 新建仓库变量 SHELL_SITE_URL（https://…），之后 push 自动构建也能用；③把 floatshell.siteUrl=https://… 写进 android-shell/gradle.properties 提交。"
+            exit 1
+          fi
+          case "$SHELL_SITE_URL" in
+            https://*) ;;
+            *) echo "::error::SHELL_SITE_URL 必须是 https:// 开头的地址，当前是：${SHELL_SITE_URL}"; exit 1 ;;
+          esac
+
       - name: Check Android manifest permission baseline and version parity
         run: node scripts/check-android-permissions.mjs
 
