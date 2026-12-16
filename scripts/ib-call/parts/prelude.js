@@ -65,8 +65,9 @@ function _ibcInstallHostStyle() {
       + 'box-shadow:inset 0 1px 0 #fff,0 6px 16px rgba(88,124,178,0.18)}'
       + '#float-ibcall-host #ibcall .ibc-fset svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}'
       + '#float-ibcall-host #ibcall .ibc-fset:active{transform:scale(0.94)}'
-      + '#float-ibcall-host #ibcall.vid .ibc-fset{display:none}'
-      + '#float-ibcall-host #ibcall .ibc-ly.me,#float-ibcall-host #ibcall .ibc-ly.me.cur{display:none}';
+      + '#float-ibcall-host #ibcall.vid .ibc-fset{display:none}';
+    /* 2026-12-16：原先这里把 .ibc-ly.me（我方字幕行）display:none 藏掉了，导致通话里说完话
+       既听不见回声也看不到「你：…」字幕，像没被听见。IB 原版是显示的（浅蓝小一号），恢复原样。 */
     (document.head || document.documentElement).appendChild(st);
   } catch (e) { }
 }

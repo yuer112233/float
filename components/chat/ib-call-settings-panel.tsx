@@ -421,7 +421,7 @@ export function IbCallSettingsPanel({ characterId, characterName, onClose, initi
                                     </div>
                                 ) : (
                                     <span className="menu-desc" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
-                                        安卓壳里首次拨号会弹系统的「录制音频」授权框，点「仅在使用时允许」即可。若当时闪退或点了拒绝，WebView 可能把本站点记成永久拒绝，之后不再弹窗——这时要在系统设置里清除本 App 数据（或重装 APK）才能重新授权，清数据前记得先导出备份。
+                                        安卓壳里首次拨号会弹系统的「录制音频」授权框，点「仅在使用时允许」即可。若当时闪退或点了拒绝，WebView 可能把本站点记成永久拒绝，之后不再弹窗——这时要在系统设置里清除本 App 数据（或重装 APK）才能重新授权，清数据前记得先导出备份。若已授权仍报 NotReadableError，先确认 APK 是 1.0.30 或更新版本（旧壳缺 MODIFY_AUDIO_SETTINGS，Android 15+/17 上会起不来音频输入）。通话进行中不要点检测——那时麦克风正被通话占用，属于正常现象。
                                     </span>
                                 )}
                             </div>

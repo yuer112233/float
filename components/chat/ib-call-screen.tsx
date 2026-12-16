@@ -21,7 +21,7 @@ import { startIncomingCallVibration } from "@/lib/call-vibration";
 import { useCallScreenSounds } from "@/lib/chat-sound";
 import { resolveUserIdentity } from "@/lib/settings-storage";
 import { installIbCallBridge, type IbCallBridgeHandle } from "@/lib/ib-call-bridge";
-import { getIbCallApi, IB_CALL_OPEN_SETTINGS_EVENT, loadIbCallEngine } from "@/lib/ib-call-engine";
+import { getIbCallApi, IB_CALL_OPEN_SETTINGS_EVENT, loadIbCallEngine, loadIbSttSettings } from "@/lib/ib-call-engine";
 import { IbCallSettingsPanel } from "./ib-call-settings-panel";
 
 type IbCallScreenProps = {
@@ -134,6 +134,8 @@ export function IbCallScreen({ session, character, onEnd, initiator = "user" }: 
             /* ignore */
         }
 
+        // 旧版 float 通话的识别配置一次性迁移到 IB 的存储（必须在引擎 open→loadVT 之前）
+        try { loadIbSttSettings(); } catch { /* ignore */ }
         void loadIbCallEngine().then(api => {
             if (genRef.current !== myGen) return;
             if (!api && !disposedRef.current) {

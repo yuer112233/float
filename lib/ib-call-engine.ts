@@ -5,6 +5,8 @@
 // 引擎是从 InternalBeyond-Mobile（IB机）原样移植的脚本（源码与构建脚本在 scripts/ib-call/），
 // 在浏览器里挂出 window.__ibCallApi；设置存 localStorage（引擎侧的 prelude 也读同一份 key）。
 
+import { resolveCloudSttConfig } from "./stt-cloud";
+
 export type IbCallTtsMode = "sys" | "cloud" | "off";
 export type IbCallProvider = "oai" | "el" | "mm" | "az" | "ali" | "doubao";
 export type IbCallLang = "" | "en" | "ja" | "ko";
@@ -218,7 +220,25 @@ export function loadIbCallSettings(): IbCallSettings {
 }
 
 export function loadIbSttSettings(): IbCallSttSettings {
-    return normalizeIbSttSettings(readJson(IB_STT_SETTINGS_KEY));
+    const normalized = normalizeIbSttSettings(readJson(IB_STT_SETTINGS_KEY));
+    if (normalized.apiKey.trim()) return normalized;
+    // 2026-12-16 迁移：旧版 float 通话的语音识别配置（通话面板覆盖项 call-stt-override-v1，
+    // 或设置里的全局语音配置）是另一份存储；IB 通话引擎只认 float.ibcall.stt.v1。
+    // 已经配好识别接口的用户换到 IB 通话后不该被当成“没配”，这里一次性沿用过去。
+    try {
+        const legacy = resolveCloudSttConfig();
+        if (legacy && legacy.apiKey.trim()) {
+            const seeded: IbCallSttSettings = {
+                endpoint: String(legacy.baseUrl || "").trim(),
+                apiKey: String(legacy.apiKey || "").trim(),
+                model: String(legacy.model || "").trim() || "whisper-1",
+                rich: true,
+            };
+            try { window.localStorage.setItem(IB_STT_SETTINGS_KEY, JSON.stringify(seeded)); } catch { /* ignore */ }
+            return seeded;
+        }
+    } catch { /* ignore */ }
+    return normalized;
 }
 
 /** 保存通话设置：写 localStorage，刷新引擎缓存（loadCALL(true)），并广播给界面 */
@@ -352,24 +372,47 @@ export async function probeIbCallMicrophone(): Promise<IbMicProbe> {
     const secure = typeof window !== "undefined" && window.isSecureContext === true;
     const hasMediaDevices = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
     const permission = await queryIbMicPermission();
+    // 通话进行中：麦克风已被 IB 引擎的采集流占着，这时再 getUserMedia 第二路必然
+    // NotReadableError（同一进程/同一设备不能开两路采集），不能据此判定“麦克风坏了”。
+    try {
+        const api = getIbCallApi();
+        const st = api && api.active() ? api.micState?.() : null;
+        if (st && st.hasStream) {
+            return {
+                secure, hasMediaDevices,
+                permission: permission === "prompt" ? "granted" : permission,
+                ok: true, error: "",
+                hint: "通话正在进行，麦克风正被通话引擎正常占用；要单独检测请先挂断再点。",
+            };
+        }
+    } catch { /* ignore */ }
     let ok = false;
     let error = "";
     if (!hasMediaDevices) {
         error = secure ? "此环境不提供 navigator.mediaDevices.getUserMedia" : "非 HTTPS 环境浏览器禁用麦克风";
     } else {
         let stream: MediaStream | null = null;
-        try {
-            stream = await navigator.mediaDevices.getUserMedia({
-                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-            });
-            ok = true;
-        } catch (err) {
-            const name = err instanceof DOMException ? err.name : "";
-            const msg = err instanceof Error ? err.message : String(err);
-            error = name ? `${name}：${msg}` : msg;
-        } finally {
-            try { stream?.getTracks().forEach(t => t.stop()); } catch { /* ignore */ }
+        // 依次尝试：带降噪回声消除 → 关掉全部处理 → 最简约束。部分机型/ROM 对
+        // echoCancellation 等约束组合支持不好，只会在带约束时启动失败。
+        const tries: MediaStreamConstraints[] = [
+            { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } },
+            { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } },
+            { audio: true },
+        ];
+        for (const constraints of tries) {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia(constraints);
+                ok = true;
+                break;
+            } catch (err) {
+                const name = err instanceof DOMException ? err.name : "";
+                const msg = err instanceof Error ? err.message : String(err);
+                error = name ? `${name}：${msg}` : msg;
+                // 权限被拒/没有设备，换约束没有意义，直接停
+                if (/NotAllowedError|PermissionDeniedError|SecurityError|NotFoundError|DevicesNotFoundError/i.test(error)) break;
+            }
         }
+        try { stream?.getTracks().forEach(t => t.stop()); } catch { /* ignore */ }
     }
 
     let hint: string;
@@ -384,7 +427,7 @@ export async function probeIbCallMicrophone(): Promise<IbMicProbe> {
     } else if (/NotFoundError|DevicesNotFoundError|OverconstrainedError/i.test(error)) {
         hint = "没有检测到可用的麦克风设备：检查是否被耳机/蓝牙占用，或系统录音权限是否正常。";
     } else if (/NotReadableError|TrackStartError|AbortError/i.test(error)) {
-        hint = "麦克风被别的应用占用或启动失败：关掉录音机、语音助手、其他通话/直播 App，再重试。";
+        hint = "麦克风启动失败（典型原因：①APK 还是旧壳——需安装 1.0.30 及以后重新构建的 APK，旧壳缺少 MODIFY_AUDIO_SETTINGS，Android 15+/17 上授权后仍会报这个错；②麦克风正被别的 App 占用；③系统隐私里关了本 App 的麦克风）。装好新 APK 仍失败时：关掉录音机/语音助手/其他通话或直播 App，检查系统设置 → 应用 → 本 App → 权限 → 麦克风为「允许」，再重启手机试。";
     } else {
         hint = "打开麦克风失败。可尝试重启 App、更新 Android System WebView，或清除本 App 数据后重新授权（记得先导出备份）。";
     }
