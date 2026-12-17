@@ -186,6 +186,7 @@ import {
     DEFAULT_OFFLINE_CHAT_BILINGUAL_PROMPT,
 } from "@/lib/bilingual-prompt-defaults";
 import { ChatFallbackAvatar } from "./chat-fallback-avatar";
+import { ChatUserAvatar } from "./chat-user-avatar";
 import { MessageBubble, isStandaloneHtmlPreviewContent } from "./message-bubble";
 import { ScreenEffectSettingsModal } from "./screen-effect-settings-modal";
 
@@ -290,7 +291,7 @@ function ChatInfoIcon({ icon: Icon, color }: { icon: LucideIcon; color: string }
     );
 }
 
-function fileToAvatarDataUrl(file: File, maxSize = 640, quality = 0.86): Promise<string> {
+function fileToAvatarDataUrl(file: File, maxSize = 192, quality = 0.82): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = reject;
@@ -652,7 +653,8 @@ export function ChatSettingsPanel({
     };
 
     const updateCharacterAvatar = async (file: File) => {
-        const avatar = await fileToAvatarDataUrl(file);
+        // 角色头像会用在通话大图等场景，保持原来的清晰度
+        const avatar = await fileToAvatarDataUrl(file, 640, 0.86);
         const latest = loadCharacters();
         saveCharacters(latest.map(item => item.id === session.contactId
             ? { ...item, avatar, updatedAt: new Date().toISOString() }
@@ -1045,13 +1047,12 @@ export function ChatSettingsPanel({
                             </div>
                         </div>
                         {resultRole === "user" && (
-                            <div className="chat-msg-avatar w-[40px] h-[40px] rounded-[20px] bg-[var(--c-page-body-bg)] shrink-0 flex items-center justify-center overflow-hidden">
-                                {effectiveUserAvatar ? (
-                                    <img src={effectiveUserAvatar} alt="Me" className="w-full h-full object-cover rounded-[20px]" />
-                                ) : (
-                                    <ChatFallbackAvatar />
-                                )}
-                            </div>
+                            <ChatUserAvatar
+                                src={effectiveUserAvatar}
+                                className="chat-msg-avatar w-[40px] h-[40px] rounded-[20px] bg-[var(--c-page-body-bg)] shrink-0 flex items-center justify-center overflow-hidden"
+                                imgClassName="w-full h-full object-cover rounded-[20px]"
+                                fallback={<ChatFallbackAvatar />}
+                            />
                         )}
                     </div>
                 )}
@@ -1109,9 +1110,14 @@ export function ChatSettingsPanel({
                                 <span className="menu-desc">我的头像与对方头像</span>
                             </div>
                             <div className="menu-right gap-1.5">
-                                <div className="h-7 w-7 overflow-hidden rounded-full bg-[var(--c-input)] ring-2 ring-[var(--c-card-bg)]">
-                                    {effectiveUserAvatar ? <img src={effectiveUserAvatar} className="h-full w-full object-cover" alt="我的头像" /> : <ChatFallbackAvatar />}
-                                </div>
+                                <ChatUserAvatar
+                                    src={effectiveUserAvatar}
+                                    className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-[var(--c-input)] ring-2 ring-[var(--c-card-bg)]"
+                                    imgClassName="h-full w-full object-cover"
+                                    iconSize={14}
+                                    alt="我的头像"
+                                    fallback={<ChatFallbackAvatar />}
+                                />
                                 <div className="-ml-3 h-7 w-7 overflow-hidden rounded-full bg-[var(--c-input)] ring-2 ring-[var(--c-card-bg)]">
                                     {character?.avatar ? <img src={character.avatar} className="h-full w-full object-cover" alt="对方头像" /> : <ChatFallbackAvatar />}
                                 </div>
@@ -2044,9 +2050,14 @@ export function ChatSettingsPanel({
 
                         <div className="grid grid-cols-2 gap-3">
                             <button type="button" className="rounded-2xl bg-[var(--c-card-bg)] p-4 text-left shadow-sm" onClick={() => ownAvatarInputRef.current?.click()}>
-                                <div className="mx-auto h-16 w-16 overflow-hidden rounded-full bg-[var(--c-input)]">
-                                    {effectiveUserAvatar ? <img src={effectiveUserAvatar} className="h-full w-full object-cover" alt="我的头像" /> : <ChatFallbackAvatar />}
-                                </div>
+                                <ChatUserAvatar
+                                    src={effectiveUserAvatar}
+                                    className="mx-auto flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-[var(--c-input)]"
+                                    imgClassName="h-full w-full object-cover"
+                                    iconSize={28}
+                                    alt="我的头像"
+                                    fallback={<ChatFallbackAvatar />}
+                                />
                                 <div className="mt-3 text-center ts-14 font-medium text-[var(--c-text-title)]">我的头像</div>
                                 <div className="mt-1 text-center ts-11 opacity-50">从相册更换</div>
                             </button>

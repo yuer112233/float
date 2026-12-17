@@ -45,6 +45,8 @@ import { CustomAppRunner } from "@/components/app-market/custom-app-runner";
 import { CustomAppForegroundBoundary } from "@/components/app-market/custom-app-failure";
 
 import { ChatSettingsPanel } from "./chat-settings-panel";
+import { ChatUserAvatar } from "./chat-user-avatar";
+import { resolveAvatarImgSrc } from "@/lib/chat-avatar-cache";
 // 通话界面不再由聊天室渲染：已提升到 desktop-shell 的 CallLayer，
 // 这样切会话、回桌面、开别的 App 都不会中断通话。聊天室只负责「发起」；
 // 挂断后的界面刷新由 chat-call-ended 事件回调，角色回应由全局层统一触发。
@@ -1418,7 +1420,10 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
     const [activeCustomChatPlus, setActiveCustomChatPlus] = useState<ActiveCustomChatPlus | null>(null);
     const [showSettings, setShowSettings] = useState(false);
     // 通话状态已提升到全局 store（lib/call-session-store），聊天室不再持有。
-    const [userIdentity, setUserIdentity] = useState<UserIdentity | null>(null);
+    // 首帧就有身份数据：初始 null 会让第一批消息先画默认头像、下一帧才换图，
+    // 在低配 WebView 上表现为「头像闪一下 / 有时看不到」。
+    const [userIdentity, setUserIdentity] = useState<UserIdentity | null>(() =>
+        resolveUserIdentity(resolveSessionCharacterId(session) || undefined, "chat"));
     const [enterToSendEnabled, setEnterToSendEnabled] = useState(() => loadChatAppSettings().enterToSendEnabled === true);
     const [chatAppSettingsRevision, setChatAppSettingsRevision] = useState(0);
 
@@ -6460,9 +6465,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                             <div className="chat-offline-turn">
                                 <div className="chat-offline-entry" data-role="user" style={offlineDisplay.userContent.trim() ? undefined : { display: "none" }}>
                                     {/* 头像占位：默认 display:none（见 chat.css），供自定义 CSS 显示 */}
-                                    <div className="chat-offline-avatar" aria-hidden="true">
-                                        {effectiveUserAvatar ? <img src={effectiveUserAvatar} alt="" /> : <User size={18} color="var(--c-text)" />}
-                                    </div>
+                                    <ChatUserAvatar src={effectiveUserAvatar} className="chat-offline-avatar" imgClassName="" alt="" iconSize={18} ariaHidden />
                                     <div className="chat-offline-label">你</div>
                                     <div
                                         className="chat-offline-text"
@@ -6491,7 +6494,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                                 <div className="chat-offline-entry" data-role="assistant">
                                     {/* 头像占位：默认 display:none（见 chat.css），供自定义 CSS 显示 */}
                                     <div className="chat-offline-avatar" aria-hidden="true">
-                                        {character?.avatar ? <img src={character.avatar} alt="" /> : <ChatFallbackAvatar />}
+                                        {character?.avatar ? <img src={resolveAvatarImgSrc(character.avatar)} alt="" /> : <ChatFallbackAvatar />}
                                     </div>
                                     <div className="chat-offline-label-row">
                                         <div className="chat-offline-label">{session.isGroup ? (session.groupName || "群聊") : (character?.name || "对方")}</div>
@@ -6575,9 +6578,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                             <div className="chat-offline-turn">
                                 <div className="chat-offline-entry" data-role="user" style={pendingOfflineUserText ? undefined : { display: "none" }}>
                                     {/* 头像占位：默认 display:none（见 chat.css），供自定义 CSS 显示 */}
-                                    <div className="chat-offline-avatar" aria-hidden="true">
-                                        {effectiveUserAvatar ? <img src={effectiveUserAvatar} alt="" /> : <User size={18} color="var(--c-text)" />}
-                                    </div>
+                                    <ChatUserAvatar src={effectiveUserAvatar} className="chat-offline-avatar" imgClassName="" alt="" iconSize={18} ariaHidden />
                                     <div className="chat-offline-label">你</div>
                                     <div className="chat-offline-text">
                                         <BilingualTextBlock
@@ -6592,7 +6593,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                                        正文用轻量 pre-wrap 渲染（避免每帧 markdown/双语解析），落库时原地换成正式排版 */
                                     <div className="chat-offline-entry" data-role="assistant">
                                         <div className="chat-offline-avatar" aria-hidden="true">
-                                            {character?.avatar ? <img src={character.avatar} alt="" /> : <ChatFallbackAvatar />}
+                                            {character?.avatar ? <img src={resolveAvatarImgSrc(character.avatar)} alt="" /> : <ChatFallbackAvatar />}
                                         </div>
                                         <div className="chat-offline-label-row">
                                             <div className="chat-offline-label">{session.isGroup ? (session.groupName || "群聊") : (character?.name || "对方")}</div>
@@ -7053,7 +7054,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                                                         if (targetChar) sendRichMessage("poke", { pokeTarget: targetChar.name });
                                                     }} className="w-[40px] h-[40px] rounded-[20px] bg-[var(--c-input)] overflow-hidden cursor-pointer">
                                                         {senderChar?.avatar ? (
-                                                            <img src={senderChar.avatar} className="w-full h-full object-cover" alt="" />
+                                                            <img src={resolveAvatarImgSrc(senderChar.avatar)} className="w-full h-full object-cover" alt="" />
                                                         ) : (
                                                             <ChatFallbackAvatar />
                                                         )}
@@ -7148,13 +7149,11 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                                             </span>
                                         )}
                                         {msg.role === "user" && !isEmptyBubble && (
-                                            <div className="chat-msg-avatar w-[40px] h-[40px] rounded-[20px] bg-[var(--c-page-body-bg)] shrink-0 flex items-center justify-center overflow-hidden">
-                                                {effectiveUserAvatar ? (
-                                                    <img src={effectiveUserAvatar} alt="Me" className="w-full h-full object-cover rounded-[20px]" />
-                                                ) : (
-                                                    <User size={20} color="var(--c-text)" />
-                                                )}
-                                            </div>
+                                            <ChatUserAvatar
+                                                src={effectiveUserAvatar}
+                                                className="chat-msg-avatar w-[40px] h-[40px] rounded-[20px] bg-[var(--c-page-body-bg)] shrink-0 flex items-center justify-center overflow-hidden"
+                                                imgClassName="w-full h-full object-cover rounded-[20px]"
+                                            />
                                         )}
                                     </>
                                 )}
@@ -7236,7 +7235,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                                         <div key={`stream-${part.characterId}-${i}-${j}`} className="chat-msg-wrapper" data-role="assistant">
                                             <div className="chat-msg-avatar flex flex-col items-center gap-1 shrink-0">
                                                 <div className="w-[40px] h-[40px] rounded-[20px] bg-[var(--c-input)] overflow-hidden">
-                                                    {senderChar?.avatar ? <img src={senderChar.avatar} className="w-full h-full object-cover" alt="" /> : <ChatFallbackAvatar />}
+                                                    {senderChar?.avatar ? <img src={resolveAvatarImgSrc(senderChar.avatar)} className="w-full h-full object-cover" alt="" /> : <ChatFallbackAvatar />}
                                                 </div>
                                             </div>
                                             <div className="chat-msg-content-wrap flex flex-col min-w-0 max-w-[70%]">
@@ -7258,7 +7257,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                                     <div key={`stream-seg-${j}`} className="chat-msg-wrapper" data-role="assistant">
                                         <div className="chat-msg-avatar flex flex-col items-center gap-1 shrink-0">
                                             <div className="w-[40px] h-[40px] rounded-[20px] bg-[var(--c-input)] overflow-hidden">
-                                                {character?.avatar ? <img src={character.avatar} className="w-full h-full object-cover" alt="" /> : <ChatFallbackAvatar />}
+                                                {character?.avatar ? <img src={resolveAvatarImgSrc(character.avatar)} className="w-full h-full object-cover" alt="" /> : <ChatFallbackAvatar />}
                                             </div>
                                         </div>
                                         <div className="chat-msg-content-wrap flex flex-col min-w-0 max-w-[70%]">

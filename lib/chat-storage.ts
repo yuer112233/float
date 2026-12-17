@@ -517,12 +517,30 @@ export function resolveVisionImagePromptLimit(session: Pick<ChatSession, "vision
     return normalizeVisionImagePromptLimit(globalValue ?? session?.visionImagePromptLimit);
 }
 
+/** 头像只接受可直接用于 <img src> 的地址，避免把损坏/截断的值当成有效头像。 */
+const AVATAR_SRC_RE = /^(data:|blob:|https?:\/\/|\/)/i;
+function isUsableAvatarSrc(value: unknown): value is string {
+    return typeof value === "string" && value.length > 0 && AVATAR_SRC_RE.test(value);
+}
+
 /** 聊天内用户头像：单独会话 > 全局聊天信息 > 用户资料头像，私聊与群聊通用。 */
 export function resolveChatUserAvatar(
     session: Pick<ChatSession, "userAvatarOverride" | "isGroup"> | null | undefined,
     identityAvatar?: string | null,
 ): string {
-    return session?.userAvatarOverride || loadChatAppSettings().globalChatUserAvatar || identityAvatar || "";
+    const override = session?.userAvatarOverride;
+    if (isUsableAvatarSrc(override)) return override;
+    const globalAvatar = loadChatAppSettings().globalChatUserAvatar;
+    if (isUsableAvatarSrc(globalAvatar)) return globalAvatar;
+    if (isUsableAvatarSrc(identityAvatar)) return identityAvatar;
+    // 绑定解析短暂失败（水合未完成 / 身份绑定指向不存在的身份）时不要直接
+    // 退回默认小人，再按全局默认身份兜一次。
+    try {
+        const fallback = resolveUserIdentity()?.avatarUrl;
+        return isUsableAvatarSrc(fallback) ? fallback : "";
+    } catch {
+        return "";
+    }
 }
 
 /** 聊天背景：单独会话 > 全局聊天信息，私聊与群聊通用。 */
@@ -538,6 +556,8 @@ export function isSessionStreamingEnabled(session: Pick<ChatSession, "streamOnli
 }
 
 export const CHAT_APP_SETTINGS_UPDATED_EVENT = "chat-app-settings-updated";
+/** 会话对象被保存（含改本会话头像/背景/备注等）：让常驻的聊天室刷新 props 快照。 */
+export const CHAT_SESSIONS_UPDATED_EVENT = "chat-sessions-updated";
 export const CHAT_MESSAGE_PUSHED_EVENT = "chat-message-pushed";
 export const CHAT_MESSAGES_DELETED_EVENT = "chat-messages-deleted";
 export const CHAT_REQUEST_REPLY_EVENT = "chat-request-reply";
@@ -1533,6 +1553,12 @@ export function saveChatSessions(sessions: ChatSession[]) {
     }
     if (normalized.changed || redirectedMessages > 0 || refreshed.changed) dbReplaceSessions(refreshed.items);
     else dbPutSessions(refreshed.items);
+    // 聊天室常驻挂载时持有的是进入时的会话快照（PhoneChatApp.visitedSessions）。
+    // 设置面板改头像/背景等会写会话，但不会重建聊天室，若不广播则气泡头像
+    // 要等到下一次无关重渲染才更新。
+    if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(CHAT_SESSIONS_UPDATED_EVENT, { detail: { sessions: _sessionsCache } }));
+    }
 }
 
 export function createOrGetSession(contactId: string): ChatSession {

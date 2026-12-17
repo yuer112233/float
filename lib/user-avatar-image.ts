@@ -1,5 +1,7 @@
-/** 将相册图片压缩为适合本地用户头像保存的 data URL。 */
-export function fileToUserAvatarDataUrl(file: File, maxSize = 640, quality = 0.86): Promise<string> {
+/** 将相册图片压缩为适合本地用户头像保存的 data URL。
+ *  聊天里同一个头像会在每条消息上重复渲染，192px 足够 40px 圆图在高清屏显示，
+ *  又把单张 dataURL 从几百 KB 压到十几 KB，低内存 WebView 不会再丢解码。 */
+export function fileToUserAvatarDataUrl(file: File, maxSize = 192, quality = 0.82): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = () => reject(new Error("无法读取图片"));

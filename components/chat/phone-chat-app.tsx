@@ -9,7 +9,7 @@ import { MascotChatRoom } from "./mascot-chat-room";
 import { UserProfilePanel } from "./user-profile-panel";
 import { MessageCircle, Users, Aperture, UserRound } from "lucide-react";
 import { ChatHistorySearch } from "./chat-history-search";
-import { ChatSession, loadChatSessions, pushChatMessage, hydrateChatStorage, markChatSessionRead, setActiveChatSessionId } from "@/lib/chat-storage";
+import { ChatSession, CHAT_SESSIONS_UPDATED_EVENT, loadChatSessions, pushChatMessage, hydrateChatStorage, markChatSessionRead, setActiveChatSessionId } from "@/lib/chat-storage";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
 import { loadCharacters } from "@/lib/character-storage";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
@@ -91,6 +91,36 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
         };
         window.addEventListener(CHAT_OPEN_SESSION_EVENT, handler);
         return () => window.removeEventListener(CHAT_OPEN_SESSION_EVENT, handler);
+    }, []);
+
+    // 聊天室常驻挂载，拿的是进入时的会话快照。设置面板改本会话头像/背景等
+    // 之后必须把新快照送进去，否则气泡头像要等一次无关重渲染才更新。
+    useEffect(() => {
+        const keys: (keyof ChatSession)[] = [
+            "userAvatarOverride", "backgroundImage", "customCSS", "alias", "isGroup",
+            "groupName", "participantIds", "videoBackground", "voiceBackground",
+            "groupVideoBackgrounds", "isBlacklisted", "isSpectator", "streamOnline",
+            "streamOffline", "collapseBilingualTranslation", "bilingualTranslationEnabled",
+            "visionImagePromptLimit", "visionImagePromptLimitUsesGlobal",
+            "notifyCharacterOnUserAvatarChange", "characterRemarkForUser",
+        ];
+        const differs = (a: ChatSession, b: ChatSession) =>
+            keys.some(key => JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null));
+        const handler = (e: Event) => {
+            const sessions = (e as CustomEvent<{ sessions?: ChatSession[] }>).detail?.sessions;
+            if (!Array.isArray(sessions) || sessions.length === 0) return;
+            setVisitedSessions(prev => {
+                let changed = false;
+                const next = new Map(prev);
+                for (const [id, cached] of next) {
+                    const fresh = sessions.find(item => item.id === id);
+                    if (fresh && differs(cached, fresh)) { next.set(id, fresh); changed = true; }
+                }
+                return changed ? next : prev;
+            });
+        };
+        window.addEventListener(CHAT_SESSIONS_UPDATED_EVENT, handler);
+        return () => window.removeEventListener(CHAT_SESSIONS_UPDATED_EVENT, handler);
     }, []);
 
     // 重复会话被合并：被删会话的聊天室缓存一并卸载

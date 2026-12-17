@@ -92,7 +92,14 @@ const LOCAL_STORAGE_MIRROR_MAX_LENGTH = 400_000;
 
 function writeFallbackLocalStorage(key: string, value: string): void {
     if (typeof window === "undefined" || !isManagedLegacyKey(key)) return;
-    if (value.length > LOCAL_STORAGE_MIRROR_MAX_LENGTH) return;
+    if (value.length > LOCAL_STORAGE_MIRROR_MAX_LENGTH) {
+        // 大 value（含头像/背景等 dataURL 的设置整包）无法镜像。此时必须清掉
+        // 之前留下的旧镜像：hydrateKvDb 的迁移会用 localStorage 覆盖内存缓存并
+        // 回写 IndexedDB，残留旧镜像会在下次启动把已保存的新值悄悄换回旧值，
+        // 表现为「改过的头像/设置过一阵又不见了」。
+        removeLegacyLocalStorageKey(key);
+        return;
+    }
     try {
         localStorage.setItem(key, value);
     } catch {
